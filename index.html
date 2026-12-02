@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Treino &amp; Reabilitação</title>
+  <meta name="theme-color" content="#0f766e" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Meu Treino" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="apple-touch-icon" href="./icon.svg" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="topbar-row">
+        <div>
+          <span class="eyebrow">Ficha Personalizada</span>
+          <h1>Meu Treino</h1>
+        </div>
+        <button id="themeToggle" class="icon-btn" type="button" aria-label="Alternar tema">
+          <span id="themeIcon">🌙</span>
+        </button>
+      </div>
+
+      <div class="session-bar">
+        <div class="session-info">
+          <span class="session-label">Tempo da sessão</span>
+          <strong id="sessionClock" class="session-clock">00:00</strong>
+        </div>
+        <div class="session-actions">
+          <button id="sessionStartBtn" class="btn btn-primary btn-sm" type="button">Iniciar</button>
+          <button id="sessionResetBtn" class="btn btn-ghost btn-sm" type="button">Zerar</button>
+        </div>
+      </div>
+
+      <nav id="dayTabs" class="day-tabs" aria-label="Dias da semana"></nav>
+    </header>
+
+    <main class="content">
+      <section id="dayHeaderCard" class="summary-card"></section>
+      <section id="alertBox" class="alert-card hidden"></section>
+      <section id="exerciseList" class="exercise-list"></section>
+      <section id="notesBox" class="notes-card hidden"></section>
+
+      <div class="bottom-actions">
+        <button id="finishDayBtn" class="btn btn-primary btn-block" type="button">
+          Concluir treino e salvar cargas
+        </button>
+        <button id="resetDayBtn" class="btn btn-ghost btn-block" type="button">
+          Limpar séries de hoje
+        </button>
+      </div>
+    </main>
+  </div>
+
+  <!-- Barra flutuante do timer de descanso -->
+  <div id="restBar" class="rest-bar hidden" role="region" aria-label="Timer de descanso">
+    <div class="rest-top">
+      <div>
+        <span class="rest-label">Descanso entre séries</span>
+        <div id="restDisplay" class="rest-display">01:00</div>
+      </div>
+      <div class="rest-controls">
+        <button class="chip-btn" type="button" data-adjust="-15">-15s</button>
+        <button class="chip-btn" type="button" data-adjust="15">+15s</button>
+        <button id="restToggleBtn" class="chip-btn chip-accent" type="button">Pausar</button>
+        <button id="restCloseBtn" class="chip-btn" type="button">Pular</button>
+      </div>
+    </div>
+    <div class="rest-presets">
+      <button class="preset-btn" type="button" data-preset="45">45s</button>
+      <button class="preset-btn" type="button" data-preset="60">60s</button>
+      <button class="preset-btn" type="button" data-preset="90">90s</button>
+      <button class="preset-btn" type="button" data-preset="120">2m</button>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="./app.js"></script>
+</body>
+</html>
