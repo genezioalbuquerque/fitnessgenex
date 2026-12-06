@@ -133,8 +133,14 @@ let sessionInterval = null;
 let sessionRunning = false;
 
 let restRemaining = 0;
+let restTotal = 0;
 let restRunning = false;
 let restInterval = null;
+let restHideTimer = null;
+
+let audioCtx = null;
+
+/* ---------- Persistência ---------- */
 
 function loadState() {
   try {
@@ -149,9 +155,14 @@ function saveState() {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
 }
 
+/* ---------- Utilitários ---------- */
+
 function showToast(msg) {
   const el = document.getElementById("toast");
   el.textContent = msg;
+  el.classList.add("hidden");
+  // força o reinício da animação de entrada
+  void el.offsetWidth;
   el.classList.remove("hidden");
   clearTimeout(el._timer);
   el._timer = setTimeout(() => el.classList.add("hidden"), 2600);
@@ -163,10 +174,26 @@ function formatTime(sec) {
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
+function formatKg(value) {
+  return String(value).replace(".", ",");
+}
+
+function hasValue(value) {
+  return value !== undefined && value !== null && value !== "";
+}
+
+function getActiveDay() {
+  return WORKOUT_PLAN.find((d) => d.id === state.activeDay) || WORKOUT_PLAN[0];
+}
+
+/* ---------- Tema ---------- */
+
 function applyTheme() {
   const isDark = state.theme === "dark";
   document.documentElement.classList.toggle("dark", isDark);
   document.getElementById("themeIcon").textContent = isDark ? "☀️" : "🌙";
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", isDark ? "#0c3532" : "#0f766e");
 }
 
 function toggleTheme() {
@@ -174,6 +201,8 @@ function toggleTheme() {
   saveState();
   applyTheme();
 }
+
+/* ---------- Cronômetro da sessão ---------- */
 
 function updateSessionUI() {
   document.getElementById("sessionClock").textContent = formatTime(state.sessionSeconds);
@@ -209,10 +238,24 @@ function resetSessionTimer() {
   updateSessionUI();
 }
 
-function playBeep() {
+/* ---------- Som ---------- */
+
+// O iOS só libera áudio depois de um toque do usuário: o contexto é
+// criado/desbloqueado no primeiro toque e reaproveitado no bipe.
+function unlockAudio() {
   try {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    const ctx = new AudioCtx();
+    if (!AudioCtx) return;
+    if (!audioCtx) audioCtx = new AudioCtx();
+    if (audioCtx.state === "suspended") audioCtx.resume();
+  } catch {}
+}
+
+function playBeep() {
+  try {
+    unlockAudio();
+    const ctx = audioCtx;
+    if (!ctx) return;
     [0, 0.22].forEach((delay) => {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
@@ -225,12 +268,30 @@ function playBeep() {
       osc.stop(ctx.currentTime + delay + 0.14);
     });
   } catch {}
+  if (navigator.vibrate) {
+    try { navigator.vibrate([120, 80, 120]); } catch {}
+  }
+}
+
+/* ---------- Timer de descanso ---------- */
+
+function showRestBar() {
+  clearTimeout(restHideTimer);
+  document.getElementById("restBar").classList.remove("hidden");
+  document.body.classList.add("rest-open");
+}
+
+function hideRestBar() {
+  clearTimeout(restHideTimer);
+  document.getElementById("restBar").classList.add("hidden");
+  document.body.classList.remove("rest-open");
 }
 
 function startRestTimer(seconds = state.defaultRest) {
   restRemaining = Math.max(5, seconds);
+  restTotal = restRemaining;
   restRunning = true;
-  document.getElementById("restBar").classList.remove("hidden");
+  showRestBar();
   renderRestBar();
 
   clearInterval(restInterval);
@@ -244,10 +305,8 @@ function startRestTimer(seconds = state.defaultRest) {
       renderRestBar();
       playBeep();
       showToast("Descanso concluído! Hora da próxima série.");
-      setTimeout(() => {
-        if (!restRunning && restRemaining === 0) {
-          document.getElementById("restBar").classList.add("hidden");
-        }
+      restHideTimer = setTimeout(() => {
+        if (!restRunning && restRemaining === 0) hideRestBar();
       }, 2500);
       return;
     }
@@ -256,28 +315,30 @@ function startRestTimer(seconds = state.defaultRest) {
 }
 
 function renderRestBar() {
+  const bar = document.getElementById("restBar");
   document.getElementById("restDisplay").textContent = formatTime(restRemaining);
   document.getElementById("restToggleBtn").textContent = restRunning ? "Pausar" : "Retomar";
+
+  const pct = restTotal > 0 ? Math.max(0, Math.min(100, (restRemaining / restTotal) * 100)) : 0;
+  document.getElementById("restProgress").style.width = `${pct}%`;
+
+  bar.classList.toggle("finished", restRemaining === 0);
+  bar.classList.toggle("paused", !restRunning && restRemaining > 0);
+
+  bar.querySelectorAll("[data-preset]").forEach((btn) => {
+    btn.classList.toggle("active", Number(btn.dataset.preset) === Number(state.defaultRest));
+  });
+}
+
+/* ---------- Dias ---------- */
+
+function getTodayDayId() {
+  const map = { 1: "seg", 2: "ter", 3: "qua", 4: "qui", 5: "sex", 6: "sab" };
+  return map[new Date().getDay()] || null;
 }
 
 function getTodayDefaultDayId() {
-  const map = { 1: "seg", 2: "ter", 3: "qua", 4: "qui", 5: "sex", 6: "sab" };
-  return map[new Date().getDay()] || "seg";
-}
-
-function renderTabs() {
-  const container = document.getElementById("dayTabs");
-  container.innerHTML = WORKOUT_PLAN.map(
-    (d) => `
-      <button
-        type="button"
-        class="day-tab ${d.id === state.activeDay ? "active" : ""}"
-        data-day="${d.id}"
-      >
-        ${d.short}
-      </button>
-    `
-  ).join("");
+  return getTodayDayId() || "seg";
 }
 
 function getDayProgress(dayObj) {
@@ -297,21 +358,159 @@ function getDayProgress(dayObj) {
   return { done, total };
 }
 
+function renderTabs() {
+  const todayId = getTodayDayId();
+  const container = document.getElementById("dayTabs");
+  container.innerHTML = WORKOUT_PLAN.map((d) => {
+    const { done, total } = getDayProgress(d);
+    const dotClass = done === 0 ? "" : done >= total ? "full" : "partial";
+    const classes = ["day-tab"];
+    if (d.id === state.activeDay) classes.push("active");
+    if (d.id === todayId) classes.push("is-today");
+    return `
+      <button
+        type="button"
+        class="${classes.join(" ")}"
+        data-day="${d.id}"
+        aria-pressed="${d.id === state.activeDay}"
+        aria-label="${d.day} — ${d.title}${d.id === todayId ? " (hoje)" : ""}"
+      >
+        ${d.short}
+        <span class="tab-dot ${dotClass}" aria-hidden="true"></span>
+      </button>
+    `;
+  }).join("");
+}
+
+function renderStrengthExercise(ex, index) {
+  const lastW = state.lastWeights[ex.id];
+  const currW = state.currentWeights[ex.id] ?? "";
+  const hasLast = hasValue(lastW);
+  let doneSets = 0;
+  let setBtns = "";
+
+  for (let s = 1; s <= ex.sets; s++) {
+    const sKey = `${ex.id}-s${s}`;
+    const isDone = !!state.completedSets[sKey];
+    if (isDone) doneSets += 1;
+    setBtns += `
+      <button
+        type="button"
+        class="set-btn ${isDone ? "done" : ""}"
+        data-set-key="${sKey}"
+        aria-pressed="${isDone}"
+      >${isDone ? `✓ Série ${s}` : `Série ${s}`}</button>
+    `;
+  }
+
+  const allDone = doneSets === ex.sets;
+  const badgeText = ex.setsLabel ? `${ex.setsLabel} · ${ex.reps}` : `${ex.sets}x ${ex.reps}`;
+
+  return `
+    <article class="exercise-card ${allDone ? "completed" : ""}">
+      <div class="ex-header">
+        <span class="ex-index" aria-hidden="true">${allDone ? "✓" : index + 1}</span>
+        <div class="ex-heading">
+          <h3 class="ex-title">${ex.name}</h3>
+        </div>
+        <span class="ex-badge">${badgeText}</span>
+      </div>
+
+      <div class="weight-panel">
+        <div class="weight-col">
+          <span class="weight-label">Último peso</span>
+          <span class="last-weight-value ${hasLast ? "" : "empty"}">
+            ${hasLast ? `${formatKg(lastW)} <small>kg</small>` : "—"}
+          </span>
+        </div>
+
+        <div class="weight-col">
+          <label class="weight-label" for="w-${ex.id}">Carga de hoje</label>
+          <div class="weight-input-wrap">
+            <input
+              id="w-${ex.id}"
+              type="number"
+              inputmode="decimal"
+              step="0.5"
+              min="0"
+              placeholder="0"
+              class="weight-input"
+              value="${currW}"
+              data-weight-input="${ex.id}"
+              aria-label="Carga atual em kg para ${ex.name}"
+            />
+            <span class="weight-unit">kg</span>
+          </div>
+        </div>
+
+        <div class="weight-actions">
+          ${
+            hasLast
+              ? `<button type="button" class="mini-pill" data-copy-weight="${ex.id}">Repetir</button>
+                 <button type="button" class="mini-pill accent" data-add-weight="${ex.id}">+2,5 kg</button>`
+              : ""
+          }
+          <button type="button" class="mini-pill ${hasLast ? "subtle" : ""}" data-edit-last="${ex.id}">Editar hist.</button>
+        </div>
+      </div>
+
+      <div class="sets-row">
+        <div class="sets-buttons" style="--sets: ${ex.sets}">${setBtns}</div>
+        <button
+          type="button"
+          class="timer-trigger"
+          data-start-rest="true"
+          aria-label="Iniciar descanso"
+          title="Descanso"
+        >⏱</button>
+      </div>
+    </article>
+  `;
+}
+
+function renderPilates(dayObj) {
+  const items = dayObj.pilatesTopics
+    .map((topic, idx) => {
+      const key = `qui-p-${idx}`;
+      const checked = !!state.completedSets[key];
+      return `
+        <button
+          type="button"
+          class="pilates-item ${checked ? "done" : ""}"
+          data-pilates-key="${key}"
+          aria-pressed="${checked}"
+        >
+          <span class="pilates-check" aria-hidden="true">✓</span>
+          <span class="pilates-text">${topic}</span>
+          <span class="pilates-status">${checked ? "Trabalhado" : "Marcar"}</span>
+        </button>
+      `;
+    })
+    .join("");
+
+  return `
+    <div class="pilates-card">
+      <div class="pilates-head">Pontos trabalhados pela instrutora</div>
+      ${items}
+    </div>
+  `;
+}
+
 function renderDay() {
-  const dayObj = WORKOUT_PLAN.find((d) => d.id === state.activeDay) || WORKOUT_PLAN[0];
+  const dayObj = getActiveDay();
   const { done, total } = getDayProgress(dayObj);
   const pct = total > 0 ? Math.round((done / total) * 100) : 0;
 
   document.getElementById("dayHeaderCard").innerHTML = `
     <div class="summary-top">
       <div>
-        <span class="eyebrow" style="color: var(--primary); font-weight: 700;">${dayObj.day}</span>
+        <span class="summary-day">${dayObj.day}</span>
         <h2>${dayObj.title}</h2>
         <p class="summary-sub">${dayObj.subtitle}</p>
       </div>
       <span class="progress-pill">${done}/${total} · ${pct}%</span>
     </div>
-    <div class="progress-track">
+    <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}">
       <div class="progress-fill" style="width: ${pct}%"></div>
     </div>
   `;
@@ -322,103 +521,14 @@ function renderDay() {
     alertBox.innerHTML = `<strong>⚠️ ${dayObj.alert.title}</strong><span>${dayObj.alert.text}</span>`;
   } else {
     alertBox.classList.add("hidden");
+    alertBox.innerHTML = "";
   }
 
   const listEl = document.getElementById("exerciseList");
   if (dayObj.type === "pilates") {
-    listEl.innerHTML = dayObj.pilatesTopics
-      .map((topic, idx) => {
-        const key = `qui-p-${idx}`;
-        const checked = !!state.completedSets[key];
-        return `
-          <article class="exercise-card ${checked ? "completed" : ""}">
-            <div class="ex-header">
-              <h3 class="ex-title">${topic}</h3>
-              <button
-                type="button"
-                class="set-btn ${checked ? "done" : ""}"
-                data-pilates-key="${key}"
-              >
-                ${checked ? "✓ Trabalhado" : "Marcar"}
-              </button>
-            </div>
-          </article>
-        `;
-      })
-      .join("");
+    listEl.innerHTML = renderPilates(dayObj);
   } else {
-    listEl.innerHTML = dayObj.exercises
-      .map((ex) => {
-        const lastW = state.lastWeights[ex.id];
-        const currW = state.currentWeights[ex.id] ?? "";
-        let doneSets = 0;
-        let setBtns = "";
-
-        for (let s = 1; s <= ex.sets; s++) {
-          const sKey = `${ex.id}-s${s}`;
-          const isDone = !!state.completedSets[sKey];
-          if (isDone) doneSets += 1;
-          setBtns += `
-            <button
-              type="button"
-              class="set-btn ${isDone ? "done" : ""}"
-              data-set-key="${sKey}"
-            >
-              ${isDone ? `✓ Série ${s}` : `Série ${s}`}
-            </button>
-          `;
-        }
-
-        const allDone = doneSets === ex.sets;
-        const badgeText = ex.setsLabel ? `${ex.setsLabel} · ${ex.reps}` : `${ex.sets}x ${ex.reps}`;
-
-        return `
-          <article class="exercise-card ${allDone ? "completed" : ""}">
-            <div class="ex-header">
-              <h3 class="ex-title">${ex.name}</h3>
-              <span class="ex-badge">${badgeText}</span>
-            </div>
-
-            <div class="weight-row">
-              <div class="last-weight-box">
-                <span class="last-weight-label">
-                  Último peso: <strong>${lastW !== undefined && lastW !== "" ? `${lastW} kg` : "—"}</strong>
-                </span>
-                <div class="last-weight-actions">
-                  ${
-                    lastW !== undefined && lastW !== ""
-                      ? `<button type="button" class="mini-pill" data-copy-weight="${ex.id}">Repetir</button>
-                         <button type="button" class="mini-pill accent" data-add-weight="${ex.id}">+2,5 kg</button>`
-                      : ""
-                  }
-                  <button type="button" class="mini-pill" data-edit-last="${ex.id}">Editar hist.</button>
-                </div>
-              </div>
-
-              <div class="current-weight-box">
-                <input
-                  type="number"
-                  inputmode="decimal"
-                  step="0.5"
-                  min="0"
-                  placeholder="kg"
-                  class="weight-input"
-                  value="${currW}"
-                  data-weight-input="${ex.id}"
-                  aria-label="Carga atual em kg para ${ex.name}"
-                />
-                <span style="font-size:0.82rem; font-weight:700; color:var(--text-muted);">kg</span>
-              </div>
-            </div>
-
-            <div class="sets-row">
-              <div class="sets-buttons">${setBtns}</div>
-              <button type="button" class="timer-trigger" data-start-rest="true">⏱ Descanso</button>
-            </div>
-          </article>
-        `;
-      })
-      .join("");
+    listEl.innerHTML = dayObj.exercises.map((ex, i) => renderStrengthExercise(ex, i)).join("");
   }
 
   const notesBox = document.getElementById("notesBox");
@@ -430,16 +540,27 @@ function renderDay() {
     `;
   } else {
     notesBox.classList.add("hidden");
+    notesBox.innerHTML = "";
   }
 }
+
+function render() {
+  renderTabs();
+  renderDay();
+}
+
+/* ---------- Eventos ---------- */
+
+document.addEventListener("touchstart", unlockAudio, { passive: true });
+document.addEventListener("click", unlockAudio);
 
 document.addEventListener("click", (e) => {
   const dayBtn = e.target.closest("[data-day]");
   if (dayBtn) {
     state.activeDay = dayBtn.dataset.day;
     saveState();
-    renderTabs();
-    renderDay();
+    render();
+    window.scrollTo({ top: 0, behavior: "smooth" });
     return;
   }
 
@@ -449,7 +570,7 @@ document.addEventListener("click", (e) => {
     const nextVal = !state.completedSets[key];
     state.completedSets[key] = nextVal;
     saveState();
-    renderDay();
+    render();
     if (nextVal) {
       if (!sessionRunning) startSessionTimer();
       startRestTimer(state.defaultRest);
@@ -462,7 +583,7 @@ document.addEventListener("click", (e) => {
     const key = pilatesBtn.dataset.pilatesKey;
     state.completedSets[key] = !state.completedSets[key];
     saveState();
-    renderDay();
+    render();
     return;
   }
 
@@ -511,6 +632,8 @@ document.addEventListener("click", (e) => {
   const adjustBtn = e.target.closest("[data-adjust]");
   if (adjustBtn) {
     restRemaining = Math.max(5, restRemaining + Number(adjustBtn.dataset.adjust));
+    if (restRemaining > restTotal) restTotal = restRemaining;
+    clearTimeout(restHideTimer);
     renderRestBar();
     return;
   }
@@ -532,11 +655,23 @@ document.addEventListener("input", (e) => {
   saveState();
 });
 
+// "Ir" no teclado numérico fecha o teclado
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && e.target.matches("[data-weight-input]")) {
+    e.target.blur();
+  }
+});
+
 document.getElementById("themeToggle").addEventListener("click", toggleTheme);
 document.getElementById("sessionStartBtn").addEventListener("click", toggleSessionTimer);
 document.getElementById("sessionResetBtn").addEventListener("click", resetSessionTimer);
 
 document.getElementById("restToggleBtn").addEventListener("click", () => {
+  if (restRemaining <= 0) {
+    // timer já zerado: "Retomar" reinicia com o tempo padrão
+    startRestTimer(state.defaultRest);
+    return;
+  }
   restRunning = !restRunning;
   renderRestBar();
 });
@@ -544,7 +679,7 @@ document.getElementById("restToggleBtn").addEventListener("click", () => {
 document.getElementById("restCloseBtn").addEventListener("click", () => {
   restRunning = false;
   clearInterval(restInterval);
-  document.getElementById("restBar").classList.add("hidden");
+  hideRestBar();
 });
 
 document.getElementById("finishDayBtn").addEventListener("click", () => {
@@ -569,7 +704,8 @@ document.getElementById("finishDayBtn").addEventListener("click", () => {
 
   resetSessionTimer();
   saveState();
-  renderDay();
+  render();
+  window.scrollTo({ top: 0, behavior: "smooth" });
   showToast("Treino salvo! Cargas atualizadas para a próxima sessão.");
 });
 
@@ -586,9 +722,11 @@ document.getElementById("resetDayBtn").addEventListener("click", () => {
     });
   }
   saveState();
-  renderDay();
+  render();
   showToast("Séries do dia limpas.");
 });
+
+/* ---------- Inicialização ---------- */
 
 if (!localStorage.getItem(STORAGE_KEY)) {
   state.activeDay = getTodayDefaultDayId();
@@ -597,5 +735,4 @@ if (!localStorage.getItem(STORAGE_KEY)) {
 
 applyTheme();
 updateSessionUI();
-renderTabs();
-renderDay();
+render();
