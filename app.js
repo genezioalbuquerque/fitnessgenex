@@ -118,6 +118,27 @@ const WORKOUT_PLAN = [
 
 const STORAGE_KEY = "meu_treino_pwa_v1";
 
+// Rótulo curto do foco de cada dia (chip no topo)
+const DAY_TAGS = {
+  seg: "Quadríceps",
+  ter: "Costas",
+  qua: "Posteriores",
+  qui: "Reabilitação",
+  sex: "Peitoral",
+  sab: "Equilíbrio"
+};
+
+// Dicas de execução exibidas abaixo do nome do exercício.
+// Apenas orientações que já constam na ficha; acrescente outras aqui.
+const EXERCISE_TIPS = {
+  "ter-1": "Não puxe os ombros excessivamente para trás nem eleve os ombros em direção às orelhas.",
+  "ter-5": "Primeiro estímulo de peito: apenas uma exposição de baixa intensidade, não um treino pesado.",
+  "qua-4": "Use um posicionamento confortável, conforme sua tolerância e a orientação presencial.",
+  "sex-1": "Somente com validação do cirurgião ou fisioterapeuta.",
+  "sex-2": "Somente com validação do cirurgião ou fisioterapeuta.",
+  "sex-3": "Somente com validação do cirurgião ou fisioterapeuta."
+};
+
 const defaultState = {
   activeDay: "seg",
   theme: "dark",
@@ -125,23 +146,29 @@ const defaultState = {
   currentWeights: {},
   lastWeights: {},
   defaultRest: 60,
-  // Tempo da sessão: segundos acumulados em trechos já pausados...
+  // Tempo da sessão: segundos de trechos já pausados + trecho atual desde sessionStartedAt (ms)
   sessionSeconds: 0,
-  // ...mais o trecho atual, contado a partir deste horário (ms). null = pausado.
   sessionStartedAt: null,
-  // Horário em que a sessão começou (para exibir "Início às 18:02").
   sessionFirstStartAt: null,
   // Descanso: { endsAt (ms), total (s), pausedRemaining (s|null), notified }
   rest: null,
-  // Exercício em foco em cada dia: { seg: 0, ter: 2, ... }
-  focusIndex: {}
+  // Exercício em foco em cada dia
+  focusIndex: {},
+  // Histórico de cargas: { "ter-2": [{ date: "2026-12-08", kg: 42.5, sets: 3 }, ...] }
+  history: {},
+  // Dias concluídos: { "2026-12-08": "ter" }
+  finishedOn: {},
+  // Tela atual e filtros do histórico
+  view: "train",
+  historyEx: null,
+  historyRange: "all"
 };
 
 let state = loadState();
 let ticker = null;
 let restHideTimer = null;
 let audioCtx = null;
-let lastFocusRendered = null;
+let lastNotesDay = null;
 let slideDirection = "";
 
 /* ---------- Persistência ---------- */
@@ -157,6 +184,19 @@ function loadState() {
 
 function saveState() {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+}
+
+// O último peso que já existia vira o primeiro ponto do histórico
+function migrateHistory() {
+  state.history = state.history || {};
+  state.finishedOn = state.finishedOn || {};
+  Object.entries(state.lastWeights || {}).forEach(([id, kg]) => {
+    const n = toNumber(kg);
+    if (n === null) return;
+    if (!state.history[id] || state.history[id].length === 0) {
+      state.history[id] = [{ date: null, kg: n, sets: null }];
+    }
+  });
 }
 
 /* ---------- Utilitários ---------- */
@@ -181,18 +221,18 @@ function formatTime(totalSec) {
   return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
 }
 
+function formatShort(totalSec) {
+  const sec = Math.max(0, Math.floor(totalSec));
+  return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, "0")}`;
+}
+
 function formatClock(ms) {
   const d = new Date(ms);
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
 function formatKg(value) {
-  return String(value).replace(".", ",");
-}
-
-function weightInputWidth(value) {
-  const len = String(value ?? "").length || 1;
-  return `${Math.max(1, len) + 0.6}ch`;
+  return String(+Number(value).toFixed(1)).replace(".", ",");
 }
 
 function hasValue(value) {
@@ -200,8 +240,36 @@ function hasValue(value) {
 }
 
 function toNumber(value) {
+  if (!hasValue(value)) return null;
   const n = parseFloat(String(value).replace(",", "."));
   return Number.isNaN(n) ? null : n;
+}
+
+function weightInputWidth(value) {
+  const len = String(value ?? "").length || 1;
+  return `${Math.max(1, len) + 0.6}ch`;
+}
+
+function toISODate(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function parseISODate(iso) {
+  const [y, m, d] = iso.split("-").map(Number);
+  return new Date(y, m - 1, d);
+}
+
+function formatDayMonth(iso) {
+  if (!iso) return "antes";
+  const d = parseISODate(iso);
+  return `${d.getDate()}/${d.getMonth() + 1}`;
+}
+
+const MONTHS = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
+
+function formatDayMonthLong(iso) {
+  const d = parseISODate(iso);
+  return `${d.getDate()} ${MONTHS[d.getMonth()]}`;
 }
 
 function getActiveDay() {
@@ -211,12 +279,17 @@ function getActiveDay() {
 const ICONS = {
   moon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>',
   sun: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>',
-  minus: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14"/></svg>',
-  plus: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
-  check: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg>',
+  minus: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14"/></svg>',
+  plus: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
+  check: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg>',
   checkSm: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg>',
-  timer: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2M10 2h4"/></svg>',
-  warn: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>'
+  timer: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2M10 2h4"/></svg>',
+  warn: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>',
+  dumbbell: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6v12M18 6v12M3 9v6M21 9v6M6 12h12"/></svg>',
+  lotus: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="5" r="2"/><path d="M4 20h16M7 16l5-6 5 6M12 10v6"/></svg>',
+  prev: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>',
+  next: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>',
+  flag: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 22V4M4 4h13l-2 4 2 4H4"/></svg>'
 };
 
 /* ---------- Tema ---------- */
@@ -234,7 +307,7 @@ function toggleTheme() {
   applyTheme();
 }
 
-/* ---------- Cronômetro da sessão (baseado em horário real) ---------- */
+/* ---------- Cronômetro da sessão (horário real) ---------- */
 
 function isSessionRunning() {
   return typeof state.sessionStartedAt === "number";
@@ -242,9 +315,7 @@ function isSessionRunning() {
 
 function getSessionElapsed() {
   let total = Number(state.sessionSeconds) || 0;
-  if (isSessionRunning()) {
-    total += Math.max(0, (Date.now() - state.sessionStartedAt) / 1000);
-  }
+  if (isSessionRunning()) total += Math.max(0, (Date.now() - state.sessionStartedAt) / 1000);
   return Math.floor(total);
 }
 
@@ -255,13 +326,9 @@ function updateSessionUI() {
   document.getElementById("sessionStateLabel").textContent = running ? "Pausar" : "Iniciar";
   btn.classList.toggle("running", running);
   btn.setAttribute("aria-label", running ? "Pausar sessão" : "Iniciar sessão");
-
-  const since = document.getElementById("sessionSince");
-  if (state.sessionFirstStartAt) {
-    since.textContent = `Início ${formatClock(state.sessionFirstStartAt)}`;
-  } else {
-    since.textContent = "";
-  }
+  document.getElementById("sessionSince").textContent = state.sessionFirstStartAt
+    ? `início ${formatClock(state.sessionFirstStartAt)}`
+    : "";
 }
 
 function startSessionTimer() {
@@ -328,7 +395,7 @@ function playBeep() {
   }
 }
 
-/* ---------- Timer de descanso (baseado em horário real) ---------- */
+/* ---------- Timer de descanso (horário real) ---------- */
 
 function getRestRemaining() {
   const r = state.rest;
@@ -341,16 +408,12 @@ function isRestPaused() {
   return !!state.rest && state.rest.pausedRemaining !== null && state.rest.pausedRemaining !== undefined;
 }
 
-function isRestRunning() {
-  return !!state.rest && !isRestPaused() && getRestRemaining() > 0;
-}
-
 function startRestTimer(seconds = state.defaultRest) {
   const sec = Math.max(5, Number(seconds) || 60);
   clearTimeout(restHideTimer);
   state.rest = { endsAt: Date.now() + sec * 1000, total: sec, pausedRemaining: null, notified: false };
   saveState();
-  renderRestBar();
+  renderRest();
 }
 
 function toggleRestTimer() {
@@ -365,29 +428,26 @@ function toggleRestTimer() {
     state.rest.pausedRemaining = getRestRemaining();
   }
   saveState();
-  renderRestBar();
+  renderRest();
 }
 
 function adjustRestTimer(delta) {
   if (!state.rest) return;
   const next = Math.max(5, getRestRemaining() + delta);
-  if (isRestPaused()) {
-    state.rest.pausedRemaining = next;
-  } else {
-    state.rest.endsAt = Date.now() + next * 1000;
-  }
+  if (isRestPaused()) state.rest.pausedRemaining = next;
+  else state.rest.endsAt = Date.now() + next * 1000;
   if (next > state.rest.total) state.rest.total = next;
   state.rest.notified = false;
   clearTimeout(restHideTimer);
   saveState();
-  renderRestBar();
+  renderRest();
 }
 
 function stopRestTimer() {
   clearTimeout(restHideTimer);
   state.rest = null;
   saveState();
-  renderRestBar();
+  renderRest();
 }
 
 function checkRestFinished() {
@@ -397,6 +457,7 @@ function checkRestFinished() {
 
   r.notified = true;
   saveState();
+  renderRest();
   const lateSec = Math.floor((Date.now() - r.endsAt) / 1000);
   playBeep();
   showToast(
@@ -410,9 +471,57 @@ function checkRestFinished() {
   }, 4000);
 }
 
-function renderRestBar() {
+function restStatus() {
+  if (!state.rest) return "idle";
+  if (isRestPaused()) return "paused";
+  if (getRestRemaining() <= 0) return "finished";
+  return "running";
+}
+
+const FAB_C = 2 * Math.PI * 37;
+
+function renderRestFab() {
+  const fab = document.getElementById("restFab");
+  if (!fab) return;
+  const status = restStatus();
+  const remaining = getRestRemaining();
+  fab.classList.toggle("paused", status === "paused");
+  fab.classList.toggle("finished", status === "finished");
+  const total = state.rest ? Math.max(1, state.rest.total) : 1;
+  const offset = status === "idle" ? FAB_C : FAB_C * (1 - Math.min(1, remaining / total));
+  const fill = fab.querySelector(".fab-ring-fill");
+  if (fill) fill.setAttribute("stroke-dashoffset", offset.toFixed(1));
+  fab.querySelector(".rest-fab-time").textContent =
+    status === "idle" ? formatShort(state.defaultRest) : formatShort(remaining);
+  fab.setAttribute(
+    "aria-label",
+    status === "idle"
+      ? `Iniciar descanso de ${formatShort(state.defaultRest)}`
+      : status === "running"
+      ? `Pausar descanso, ${formatShort(remaining)} restantes`
+      : status === "paused"
+      ? "Retomar descanso"
+      : "Repetir descanso"
+  );
+}
+
+function renderRestSheet() {
   const el = document.getElementById("restBar");
-  const r = state.rest;
+  const status = restStatus();
+  el.classList.remove("paused", "finished");
+
+  if (status === "idle") {
+    el.classList.add("hidden");
+    el.innerHTML = "";
+    document.body.classList.remove("rest-open");
+    return;
+  }
+
+  el.classList.remove("hidden");
+  document.body.classList.add("rest-open");
+  if (status === "paused") el.classList.add("paused");
+  if (status === "finished") el.classList.add("finished");
+
   const presets = [45, 60, 90, 120]
     .map((sec) => {
       const label = sec === 120 ? "2m" : `${sec}s`;
@@ -421,74 +530,32 @@ function renderRestBar() {
     })
     .join("");
 
-  el.classList.remove("paused", "finished", "idle", "hidden");
-
-  // No dia de Pilates o cartão só aparece se houver um descanso em andamento
-  if (!r && getActiveDay().type === "pilates") {
-    el.classList.add("hidden");
-    el.innerHTML = "";
-    return;
-  }
-
-  if (!r) {
-    el.classList.add("idle");
-    el.innerHTML = `
-      <div class="rest-main">
-        <button type="button" class="rest-start" data-start-rest="true">
-          ${ICONS.timer}<span>Iniciar descanso · ${formatTime(state.defaultRest)}</span>
-        </button>
-      </div>
-      <div class="rest-presets" aria-label="Tempo padrão de descanso">${presets}</div>
-    `;
-    return;
-  }
-
-  const remaining = getRestRemaining();
-  const total = Math.max(1, r.total || remaining || 1);
-  const C = 2 * Math.PI * 40;
-  const offset = C * (1 - Math.min(1, remaining / total));
-  const paused = isRestPaused();
-  const finished = remaining <= 0;
-  if (paused) el.classList.add("paused");
-  if (finished) el.classList.add("finished");
-
   el.innerHTML = `
-    <div class="rest-main">
-      <div class="rest-ring">
-        <svg width="92" height="92" viewBox="0 0 92 92" aria-hidden="true">
-          <circle class="rest-ring-track" cx="46" cy="46" r="40" fill="none" stroke-width="7"/>
-          <circle class="rest-ring-fill" cx="46" cy="46" r="40" fill="none" stroke-width="7" stroke-linecap="round"
-            stroke-dasharray="${C.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"/>
-        </svg>
-        <div id="restDisplay" class="rest-display">${formatTime(remaining)}</div>
+    <div class="rest-top">
+      <div class="rest-info">
+        <div class="rest-title">${status === "finished" ? "Descanso concluído" : status === "paused" ? "Descanso pausado" : "Descanso"}</div>
+        <div id="restDisplay" class="rest-display">${formatTime(getRestRemaining())}</div>
       </div>
-      <div class="rest-side">
-        <span class="rest-title">${finished ? "Descanso concluído" : paused ? "Descanso pausado" : "Descanso entre séries"}</span>
-        <div class="rest-controls">
-          <button type="button" class="rest-btn" data-adjust="-15" aria-label="Menos 15 segundos">-15s</button>
-          <button type="button" class="rest-btn" data-adjust="15" aria-label="Mais 15 segundos">+15s</button>
-          <button type="button" id="restToggleBtn" class="rest-btn accent" data-rest-toggle="true">${paused ? "Retomar" : finished ? "Repetir" : "Pausar"}</button>
-          <button type="button" id="restCloseBtn" class="rest-btn ghost" data-rest-skip="true">Pular</button>
-        </div>
+      <div class="rest-controls">
+        <button type="button" class="rest-btn" data-adjust="-15" aria-label="Menos 15 segundos">-15s</button>
+        <button type="button" class="rest-btn" data-adjust="15" aria-label="Mais 15 segundos">+15s</button>
+        <button type="button" id="restToggleBtn" class="rest-btn" data-rest-toggle="true">${status === "paused" ? "Retomar" : status === "finished" ? "Repetir" : "Pausar"}</button>
+        <button type="button" id="restCloseBtn" class="rest-btn ghost" data-rest-skip="true">Pular</button>
       </div>
     </div>
     <div class="rest-presets" aria-label="Tempo padrão de descanso">${presets}</div>
   `;
 }
 
-// Atualiza só o anel e o número (sem recriar os botões a cada segundo)
+function renderRest() {
+  renderRestSheet();
+  renderRestFab();
+}
+
 function updateRestFrame() {
-  const r = state.rest;
   const display = document.getElementById("restDisplay");
-  if (!r || !display) return;
-  const remaining = getRestRemaining();
-  const total = Math.max(1, r.total || 1);
-  const C = 2 * Math.PI * 40;
-  display.textContent = formatTime(remaining);
-  const fill = document.querySelector("#restBar .rest-ring-fill");
-  if (fill) fill.setAttribute("stroke-dashoffset", (C * (1 - Math.min(1, remaining / total))).toFixed(1));
-  const finished = remaining <= 0;
-  if (finished && !document.getElementById("restBar").classList.contains("finished")) renderRestBar();
+  if (display) display.textContent = formatTime(getRestRemaining());
+  renderRestFab();
 }
 
 /* ---------- Relógio único ---------- */
@@ -504,7 +571,7 @@ function startTicker() {
   ticker = setInterval(tick, 500);
 }
 
-/* ---------- Dias e exercícios ---------- */
+/* ---------- Semana ---------- */
 
 function getTodayDayId() {
   const map = { 1: "seg", 2: "ter", 3: "qua", 4: "qui", 5: "sex", 6: "sab" };
@@ -514,6 +581,20 @@ function getTodayDayId() {
 function getTodayDefaultDayId() {
   return getTodayDayId() || "seg";
 }
+
+// Data de cada dia (Seg–Sáb) da semana atual. No domingo, mostra a semana que terminou.
+function getWeekDates() {
+  const today = new Date();
+  const offset = (today.getDay() + 6) % 7;
+  const monday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - offset);
+  const dates = {};
+  WORKOUT_PLAN.forEach((d, i) => {
+    dates[d.id] = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + i);
+  });
+  return dates;
+}
+
+/* ---------- Dias e exercícios ---------- */
 
 function getExerciseDone(ex) {
   let done = 0;
@@ -559,36 +640,61 @@ function setFocusIndex(dayObj, idx) {
   state.focusIndex = { ...(state.focusIndex || {}), [dayObj.id]: next };
   saveState();
   render();
-  document.getElementById("focusView").scrollIntoView({ block: "nearest" });
+  const top = document.getElementById("trainView").getBoundingClientRect().top + window.scrollY - 8;
+  if (window.scrollY > top) window.scrollTo({ top, behavior: "smooth" });
 }
 
-function renderTabs() {
+const RING_C = 2 * Math.PI * 20;
+
+function renderWeek() {
   const todayId = getTodayDayId();
+  const dates = getWeekDates();
   document.getElementById("dayTabs").innerHTML = WORKOUT_PLAN.map((d) => {
+    const date = dates[d.id];
+    const iso = toISODate(date);
+    const finished = !!(state.finishedOn && state.finishedOn[iso]);
     const { done, total } = getDayProgress(d);
-    const dotClass = done === 0 ? "" : done >= total ? "full" : "partial";
-    const classes = ["day-tab"];
+    const pct = finished ? 1 : total > 0 ? done / total : 0;
+    const classes = ["week-day"];
     if (d.id === state.activeDay) classes.push("active");
     if (d.id === todayId) classes.push("is-today");
+    if (finished) classes.push("done");
+    const offset = RING_C * (1 - pct);
     return `
       <button type="button" class="${classes.join(" ")}" data-day="${d.id}"
         aria-pressed="${d.id === state.activeDay}"
-        aria-label="${d.day} — ${d.title}${d.id === todayId ? " (hoje)" : ""}">
-        ${d.short}<span class="tab-dot ${dotClass}" aria-hidden="true"></span>
+        aria-label="${d.day.split(" ·")[0]}, dia ${date.getDate()} — ${d.title}${finished ? ", concluído" : ""}${d.id === todayId ? " (hoje)" : ""}">
+        <span class="week-name">${d.short}</span>
+        <span class="week-ring">
+          <svg width="46" height="46" viewBox="0 0 46 46" aria-hidden="true">
+            <circle class="ring-track" cx="23" cy="23" r="20" fill="none" stroke-width="2.5"/>
+            <circle class="ring-fill" cx="23" cy="23" r="20" fill="none" stroke-width="3" stroke-linecap="round"
+              stroke-dasharray="${RING_C.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"${pct === 0 ? ' stroke-opacity="0"' : ""}/>
+          </svg>
+          <span class="week-date">${date.getDate()}</span>
+        </span>
       </button>`;
   }).join("");
 }
 
-function renderHeader(dayObj) {
-  const { done, total } = getDayProgress(dayObj);
-  const pct = total > 0 ? Math.round((done / total) * 100) : 0;
-  const shortDay = dayObj.day.split("-")[0].split(" ·")[0];
-  document.getElementById("dayLabel").textContent = `${shortDay} · ${dayObj.title}`;
-  const unit = dayObj.type === "pilates" ? "pontos" : "séries";
-  document.getElementById("dayProgress").textContent = `${done}/${total} ${unit} · ${pct}%`;
+function renderHero(dayObj) {
+  document.getElementById("dayKicker").textContent = dayObj.day;
+  document.getElementById("dayTitle").textContent = dayObj.title;
+  const tag = DAY_TAGS[dayObj.id];
+  document.getElementById("dayTag").innerHTML = tag
+    ? `${dayObj.type === "pilates" ? ICONS.lotus : ICONS.dumbbell}${tag}`
+    : "";
+  const histBtn = document.getElementById("historyToggle");
+  histBtn.setAttribute("aria-pressed", String(state.view === "history"));
+  histBtn.classList.toggle("hidden", dayObj.type === "pilates" && state.view !== "history");
 }
 
-function renderSteps(dayObj) {
+function renderProgressRow(dayObj) {
+  const { done, total } = getDayProgress(dayObj);
+  const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+  const unit = dayObj.type === "pilates" ? "pontos" : "séries";
+  document.getElementById("dayProgress").textContent = `${done}/${total} ${unit} · ${pct}%`;
+
   const el = document.getElementById("exerciseSteps");
   if (dayObj.type === "pilates") {
     el.innerHTML = "";
@@ -597,10 +703,10 @@ function renderSteps(dayObj) {
   const focus = getFocusIndex(dayObj);
   el.innerHTML = dayObj.exercises
     .map((ex, i) => {
-      const done = getExerciseDone(ex);
+      const doneSets = getExerciseDone(ex);
       const cls = ["step"];
-      if (done >= ex.sets) cls.push("full");
-      else if (done > 0) cls.push("partial");
+      if (doneSets >= ex.sets) cls.push("full");
+      else if (doneSets > 0) cls.push("partial");
       if (i === focus) cls.push("current");
       return `<button type="button" class="${cls.join(" ")}" data-focus="${i}" aria-label="Exercício ${i + 1}: ${ex.name}" aria-current="${i === focus}"></button>`;
     })
@@ -618,6 +724,11 @@ function renderAlert(dayObj) {
   }
 }
 
+function getPreviousEntry(exId) {
+  const list = (state.history && state.history[exId]) || [];
+  return list.length >= 2 ? list[list.length - 2] : null;
+}
+
 function renderFocusExercise(dayObj) {
   const idx = getFocusIndex(dayObj);
   const ex = dayObj.exercises[idx];
@@ -625,9 +736,19 @@ function renderFocusExercise(dayObj) {
   const lastW = state.lastWeights[ex.id];
   const currW = state.currentWeights[ex.id] ?? "";
   const hasLast = hasValue(lastW);
-  const doneCount = getExerciseDone(ex);
-  const allDone = doneCount === ex.sets;
+  const allDone = getExerciseDone(ex) === ex.sets;
   const badgeText = ex.setsLabel ? `${ex.setsLabel} · ${ex.reps}` : `${ex.sets} × ${ex.reps}`;
+  const tip = EXERCISE_TIPS[ex.id];
+
+  // Variação do último peso em relação à sessão anterior
+  let delta = "";
+  const prev = getPreviousEntry(ex.id);
+  const lastN = toNumber(lastW);
+  if (prev && lastN !== null) {
+    const diff = +(lastN - prev.kg).toFixed(1);
+    if (diff > 0) delta = `<span class="delta-up">▲ ${formatKg(diff)}</span>`;
+    else if (diff < 0) delta = `<span class="delta-down">▼ ${formatKg(-diff)}</span>`;
+  }
 
   let nextMarked = false;
   let setBtns = "";
@@ -641,18 +762,16 @@ function renderFocusExercise(dayObj) {
       nextMarked = true;
     }
     setBtns += `
-      <button type="button" class="${cls}" data-set-key="${sKey}" aria-pressed="${isDone}" aria-label="Série ${s}${isDone ? " concluída" : ""}">
-        ${isDone ? ICONS.check : `<span class="set-num">${s}</span>`}
-        <span class="set-label">Série ${s}</span>
+      <button type="button" class="${cls}" data-set-key="${sKey}" aria-pressed="${isDone}">
+        ${isDone ? ICONS.check : ""}Série ${s}
       </button>`;
   }
-
-  const longName = ex.name.length > 26;
 
   return `
     <div class="${slideDirection}">
       <div class="ex-meta">Exercício ${idx + 1} de ${n} · ${badgeText}</div>
-      <h1 class="ex-name ${longName ? "long" : ""}">${ex.name}${allDone ? `<span class="ex-done-tag">${ICONS.checkSm}Feito</span>` : ""}</h1>
+      <h2 class="ex-name ${ex.name.length > 26 ? "long" : ""}">${ex.name}${allDone ? `<span class="ex-done-tag">${ICONS.checkSm}Feito</span>` : ""}</h2>
+      ${tip ? `<p class="ex-tip">${tip}</p>` : ""}
     </div>
 
     <div class="weight-card">
@@ -680,7 +799,7 @@ function renderFocusExercise(dayObj) {
         <button type="button" class="step-btn accent" data-weight-step="2.5" data-ex="${ex.id}" aria-label="Aumentar 2,5 kg">${ICONS.plus}</button>
       </div>
       <div class="weight-foot">
-        <span class="last-weight">Último peso: <strong>${hasLast ? `${formatKg(lastW)} kg` : "—"}</strong></span>
+        <span class="last-weight">Último peso: <strong>${hasLast ? `${formatKg(lastW)} kg` : "—"}</strong>${delta}</span>
         <div class="chips">
           ${
             hasLast
@@ -713,66 +832,277 @@ function renderPilates(dayObj) {
 
   return `
     <div>
-      <div class="ex-meta">${dayObj.day} · ${dayObj.subtitle}</div>
-      <h1 class="ex-name">${dayObj.title}</h1>
+      <div class="ex-meta">${dayObj.subtitle} · checklist da instrutora</div>
     </div>
     <div class="pilates-card">${items}</div>
-  `;
-}
-
-function renderStepNav(dayObj) {
-  const el = document.getElementById("stepNav");
-  if (dayObj.type === "pilates") {
-    el.innerHTML = "";
-    return;
-  }
-  const idx = getFocusIndex(dayObj);
-  const n = dayObj.exercises.length;
-  const isLast = idx === n - 1;
-  const nextEx = dayObj.exercises[idx + 1];
-  el.innerHTML = `
-    <button type="button" class="nav-btn" data-focus-prev="true" ${idx === 0 ? "disabled" : ""}>Anterior</button>
-    ${
-      isLast
-        ? `<button type="button" class="nav-btn finish" data-finish="true">Concluir treino</button>`
-        : `<button type="button" class="nav-btn primary" data-focus-next="true">Próximo: ${nextEx.name}</button>`
-    }
   `;
 }
 
 function renderNotes(dayObj) {
   const notesBox = document.getElementById("notesBox");
   if (dayObj.notes && dayObj.notes.length) {
-    const wasOpen = notesBox.open;
+    const keepOpen = notesBox.open && lastNotesDay === dayObj.id;
     notesBox.classList.remove("hidden");
     notesBox.innerHTML = `
       <summary>Orientações da ficha</summary>
       <ul>${dayObj.notes.map((n) => `<li>${n}</li>`).join("")}</ul>
     `;
-    notesBox.open = wasOpen && lastFocusRendered === dayObj.id;
+    notesBox.open = keepOpen;
   } else {
     notesBox.classList.add("hidden");
     notesBox.innerHTML = "";
   }
+  lastNotesDay = dayObj.id;
 }
+
+function renderDock(dayObj) {
+  const dock = document.getElementById("dockBar");
+  const isStrength = dayObj.type !== "pilates" && state.view === "train";
+  const idx = isStrength ? getFocusIndex(dayObj) : 0;
+  const n = isStrength ? dayObj.exercises.length : 0;
+  const isLast = isStrength && idx === n - 1;
+
+  const left = state.view === "history"
+    ? `<button type="button" class="dock-btn strong" data-back-train="true">${ICONS.prev}Treino</button>`
+    : isStrength
+    ? `<button type="button" class="dock-btn" data-focus-prev="true" ${idx === 0 ? "disabled" : ""}>${ICONS.prev}Anterior</button>`
+    : `<span></span>`;
+  const right = !isStrength
+    ? `<span></span>`
+    : isLast
+    ? `<button type="button" class="dock-btn finish" data-finish="true">${ICONS.flag}Concluir</button>`
+    : `<button type="button" class="dock-btn strong" data-focus-next="true">${ICONS.next}Próximo</button>`;
+
+  dock.innerHTML = `
+    ${left}
+    <div class="dock-center">
+      <button type="button" id="restFab" class="rest-fab" data-rest-fab="true">
+        <svg class="fab-ring" viewBox="0 0 80 80" aria-hidden="true">
+          <circle class="fab-ring-fill" cx="40" cy="40" r="37" fill="none" stroke-width="3" stroke-linecap="round"
+            stroke-dasharray="${FAB_C.toFixed(1)}" stroke-dashoffset="${FAB_C.toFixed(1)}"/>
+        </svg>
+        ${ICONS.timer}
+        <span class="rest-fab-time">1:00</span>
+      </button>
+    </div>
+    ${right}
+  `;
+  renderRestFab();
+}
+
+/* ---------- Histórico ---------- */
+
+function getHistory(exId) {
+  return ((state.history && state.history[exId]) || []).slice();
+}
+
+function renderHistory(dayObj) {
+  const view = document.getElementById("historyView");
+  if (dayObj.type === "pilates") {
+    view.innerHTML = `<p class="chart-empty">O dia de Pilates não tem cargas. Escolha outro dia na semana acima.</p>`;
+    return;
+  }
+
+  const exercises = dayObj.exercises;
+  let exId = state.historyEx;
+  if (!exercises.some((e) => e.id === exId)) exId = exercises[getFocusIndex(dayObj)].id;
+  const ex = exercises.find((e) => e.id === exId);
+
+  const chips = exercises
+    .map((e) => `<button type="button" class="chip ${e.id === exId ? "active" : ""}" data-history-ex="${e.id}" aria-pressed="${e.id === exId}">${e.name}</button>`)
+    .join("");
+
+  // Filtro de período
+  const all = getHistory(exId);
+  const range = state.historyRange || "all";
+  const days = range === "1m" ? 31 : range === "2m" ? 62 : null;
+  let points = all;
+  if (days) {
+    const limit = new Date();
+    limit.setDate(limit.getDate() - days);
+    const limitIso = toISODate(limit);
+    points = all.filter((p) => p.date && p.date >= limitIso);
+  }
+
+  const ranges = [["1m", "1 mês"], ["2m", "2 meses"], ["all", "Tudo"]]
+    .map(([k, label]) => `<button type="button" class="range-btn ${range === k ? "active" : ""}" data-range="${k}" aria-pressed="${range === k}">${label}</button>`)
+    .join("");
+
+  const current = all.length ? all[all.length - 1].kg : null;
+  let deltaHtml = "";
+  if (points.length >= 2) {
+    const diff = +(points[points.length - 1].kg - points[0].kg).toFixed(1);
+    const since = points[0].date ? `desde ${formatDayMonthLong(points[0].date)}` : "desde o início";
+    const label = diff > 0 ? `▲ ${formatKg(diff)} kg` : diff < 0 ? `▼ ${formatKg(-diff)} kg` : "= mesma carga";
+    deltaHtml = `<div class="delta-pill ${diff > 0 ? "" : "neutral"}">${label}</div><div class="delta-since">${since}</div>`;
+  }
+
+  // Últimas sessões (mais recentes primeiro)
+  let best = -Infinity;
+  const annotated = all.map((p, i) => {
+    const prev = i > 0 ? all[i - 1] : null;
+    const isBest = p.kg > best;
+    best = Math.max(best, p.kg);
+    let note = "Primeiro registro";
+    if (prev) {
+      const d = +(p.kg - prev.kg).toFixed(1);
+      note = d > 0 ? `+${formatKg(d)} kg` : d < 0 ? `−${formatKg(-d)} kg` : "Igual à anterior";
+      if (isBest && d > 0) note = `Recorde · +${formatKg(d)} kg`;
+    }
+    return { ...p, note, best: isBest && !!prev };
+  });
+  const rows = annotated
+    .slice(-6)
+    .reverse()
+    .map(
+      (p) => `
+      <div class="session-row ${p.best ? "best" : ""}">
+        <div class="session-date">${formatDayMonth(p.date)}</div>
+        <div class="session-info">
+          <div class="session-title">${p.date ? `${dayObj.short}${p.sets ? ` · ${p.sets} ${p.sets === 1 ? "série" : "séries"}` : ""}` : "Registro anterior"}</div>
+          <div class="session-note">${p.note}</div>
+        </div>
+        <div class="session-kg">${formatKg(p.kg)} kg</div>
+      </div>`
+    )
+    .join("");
+
+  view.innerHTML = `
+    <div class="history-chips" role="group" aria-label="Exercício">${chips}</div>
+
+    <div class="history-stat">
+      <div>
+        <div class="history-label">${ex.name} · carga atual</div>
+        <div class="history-value">${current !== null ? `${formatKg(current)}<small> kg</small>` : "—"}</div>
+      </div>
+      <div class="history-delta">${deltaHtml}</div>
+    </div>
+
+    <div class="chart-card">
+      <div class="range-tabs" role="group" aria-label="Período">${ranges}</div>
+      ${renderChart(points, ex.name)}
+    </div>
+
+    <div class="session-list">
+      <h2>Últimas sessões</h2>
+      ${rows || `<p class="chart-empty">Nenhuma carga registrada ainda. Toque em "Concluir treino e salvar cargas" ao fim do treino para começar o histórico.</p>`}
+    </div>
+  `;
+}
+
+function renderChart(points, name) {
+  if (points.length < 2) {
+    return `<p class="chart-empty">${
+      points.length === 1
+        ? "O gráfico aparece a partir da segunda sessão salva."
+        : "Nenhuma sessão neste período."
+    }</p>`;
+  }
+
+  const W = 326;
+  const H = 196;
+  const left = 28;
+  const right = W - 12;
+  const top = 18;
+  const bottom = 166;
+
+  const kgs = points.map((p) => p.kg);
+  let min = Math.floor((Math.min(...kgs) - 2.5) / 5) * 5;
+  let max = Math.ceil((Math.max(...kgs) + 2.5) / 5) * 5;
+  if (min < 0) min = 0;
+  if (max - min < 10) max = min + 10;
+  const yOf = (kg) => bottom - ((kg - min) / (max - min)) * (bottom - top);
+  const step = points.length > 1 ? (right - left - 8) / (points.length - 1) : 0;
+  const xOf = (i) => left + 8 + i * step;
+
+  const ticks = [];
+  const tickStep = (max - min) / 3;
+  for (let i = 0; i <= 3; i++) ticks.push(+(min + tickStep * i).toFixed(1));
+
+  const grid = ticks
+    .map((t) => `<line x1="${left}" y1="${yOf(t).toFixed(1)}" x2="${W}" y2="${yOf(t).toFixed(1)}"/>`)
+    .join("");
+  const yLabels = ticks
+    .map((t) => `<text x="0" y="${(yOf(t) + 3).toFixed(1)}">${formatKg(t)}</text>`)
+    .join("");
+
+  const coords = points.map((p, i) => [xOf(i), yOf(p.kg)]);
+  const linePath = coords.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`).join(" ");
+  const areaPath = `${linePath} L${coords[coords.length - 1][0].toFixed(1)} ${bottom} L${coords[0][0].toFixed(1)} ${bottom} Z`;
+
+  const dots = coords
+    .map(([x, y], i) => `<circle class="point ${i === coords.length - 1 ? "last" : ""}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${i === coords.length - 1 ? 6 : 4}"/>`)
+    .join("");
+
+  // Até 4 rótulos de data distribuídos
+  const labelIdx = new Set([0, points.length - 1]);
+  if (points.length > 3) {
+    labelIdx.add(Math.round((points.length - 1) / 3));
+    labelIdx.add(Math.round(((points.length - 1) * 2) / 3));
+  }
+  const xLabels = [...labelIdx]
+    .sort((a, b) => a - b)
+    .map((i) => {
+      const anchor = i === 0 ? "start" : i === points.length - 1 ? "end" : "middle";
+      return `<text x="${xOf(i).toFixed(1)}" y="${H - 6}" text-anchor="${anchor}">${formatDayMonth(points[i].date)}</text>`;
+    })
+    .join("");
+
+  const first = points[0];
+  const last = points[points.length - 1];
+  const aria = `Gráfico da carga de ${name}: de ${formatKg(first.kg)} kg a ${formatKg(last.kg)} kg em ${points.length} sessões`;
+
+  return `
+    <svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${aria}">
+      <defs>
+        <linearGradient id="chartArea" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" class="area-stop" stop-opacity="0.3"/>
+          <stop offset="100%" class="area-stop" stop-opacity="0"/>
+        </linearGradient>
+      </defs>
+      <g class="grid">${grid}</g>
+      ${yLabels}
+      <path d="${areaPath}" fill="url(#chartArea)"/>
+      <path class="line" d="${linePath}"/>
+      ${dots}
+      ${xLabels}
+    </svg>
+  `;
+}
+
+/* ---------- Render geral ---------- */
 
 function renderDay() {
   const dayObj = getActiveDay();
-  renderHeader(dayObj);
-  renderSteps(dayObj);
-  renderAlert(dayObj);
-  document.getElementById("focusView").innerHTML =
-    dayObj.type === "pilates" ? renderPilates(dayObj) : renderFocusExercise(dayObj);
-  renderStepNav(dayObj);
-  renderNotes(dayObj);
-  lastFocusRendered = dayObj.id;
+  const isHistory = state.view === "history";
+  renderHero(dayObj);
+  document.getElementById("trainView").classList.toggle("hidden", isHistory);
+  document.getElementById("historyView").classList.toggle("hidden", !isHistory);
+
+  if (isHistory) {
+    renderHistory(dayObj);
+  } else {
+    renderProgressRow(dayObj);
+    renderAlert(dayObj);
+    document.getElementById("focusView").innerHTML =
+      dayObj.type === "pilates" ? renderPilates(dayObj) : renderFocusExercise(dayObj);
+    renderNotes(dayObj);
+  }
+  renderDock(dayObj);
   slideDirection = "";
 }
 
 function render() {
-  renderTabs();
+  renderWeek();
   renderDay();
-  renderRestBar();
+  renderRestSheet();
+}
+
+function setView(view) {
+  state.view = view;
+  saveState();
+  render();
+  window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
 /* ---------- Ações do dia ---------- */
@@ -780,21 +1110,36 @@ function render() {
 function finishDay() {
   const dayObj = WORKOUT_PLAN.find((d) => d.id === state.activeDay);
   if (!dayObj) return;
+  const dateIso = toISODate(getWeekDates()[dayObj.id] || new Date());
 
   if (dayObj.type === "pilates") {
+    const any = dayObj.pilatesTopics.some((_, idx) => state.completedSets[`qui-p-${idx}`]);
     dayObj.pilatesTopics.forEach((_, idx) => {
       delete state.completedSets[`qui-p-${idx}`];
     });
+    if (any) state.finishedOn = { ...(state.finishedOn || {}), [dateIso]: dayObj.id };
   } else {
+    let anyDone = false;
     dayObj.exercises.forEach((ex) => {
+      const doneSets = getExerciseDone(ex);
+      if (doneSets > 0) anyDone = true;
       const val = state.currentWeights[ex.id];
       if (val !== undefined && String(val).trim() !== "") {
-        state.lastWeights[ex.id] = Number(String(val).replace(",", "."));
+        const kg = Number(String(val).replace(",", "."));
+        state.lastWeights[ex.id] = kg;
+        if (!Number.isNaN(kg)) {
+          // Guarda no histórico (uma entrada por data; refazer no mesmo dia substitui)
+          const list = (state.history[ex.id] || []).filter((p) => p.date !== dateIso);
+          list.push({ date: dateIso, kg, sets: doneSets || null });
+          list.sort((a, b) => (a.date || "") < (b.date || "") ? -1 : 1);
+          state.history[ex.id] = list;
+        }
       }
       for (let s = 1; s <= ex.sets; s++) {
         delete state.completedSets[`${ex.id}-s${s}`];
       }
     });
+    if (anyDone) state.finishedOn = { ...(state.finishedOn || {}), [dateIso]: dayObj.id };
     if (state.focusIndex) delete state.focusIndex[dayObj.id];
   }
 
@@ -835,7 +1180,6 @@ document.addEventListener("click", (e) => {
     state.activeDay = dayBtn.dataset.day;
     saveState();
     render();
-    window.scrollTo({ top: 0, behavior: "smooth" });
     return;
   }
 
@@ -858,7 +1202,34 @@ document.addEventListener("click", (e) => {
   }
 
   if (e.target.closest("[data-finish]")) {
-    finishDay();
+    if (confirm("Concluir o treino e salvar as cargas?")) finishDay();
+    return;
+  }
+
+  if (e.target.closest("[data-back-train]")) {
+    setView("train");
+    return;
+  }
+
+  if (e.target.closest("[data-rest-fab]")) {
+    if (restStatus() === "idle") startRestTimer(state.defaultRest);
+    else toggleRestTimer();
+    return;
+  }
+
+  const histEx = e.target.closest("[data-history-ex]");
+  if (histEx) {
+    state.historyEx = histEx.dataset.historyEx;
+    saveState();
+    renderDay();
+    return;
+  }
+
+  const rangeBtn = e.target.closest("[data-range]");
+  if (rangeBtn) {
+    state.historyRange = rangeBtn.dataset.range;
+    saveState();
+    renderDay();
     return;
   }
 
@@ -926,6 +1297,10 @@ document.addEventListener("click", (e) => {
         delete state.lastWeights[id];
       } else if (!Number.isNaN(Number(cleaned))) {
         state.lastWeights[id] = Number(cleaned);
+        // Mantém o gráfico coerente: corrige o ponto mais recente do histórico
+        const list = state.history[id] || [];
+        if (list.length) list[list.length - 1].kg = Number(cleaned);
+        else state.history[id] = [{ date: null, kg: Number(cleaned), sets: null }];
       }
       saveState();
       renderDay();
@@ -1008,13 +1383,16 @@ document.addEventListener("keydown", (e) => {
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") {
     tick();
-    renderRestBar();
+    renderWeek();
   }
 });
 window.addEventListener("pageshow", tick);
 window.addEventListener("focus", tick);
 
 document.getElementById("themeToggle").addEventListener("click", toggleTheme);
+document.getElementById("historyToggle").addEventListener("click", () => {
+  setView(state.view === "history" ? "train" : "history");
+});
 document.getElementById("sessionStartBtn").addEventListener("click", toggleSessionTimer);
 document.getElementById("sessionResetBtn").addEventListener("click", () => {
   if (getSessionElapsed() > 0 && !confirm("Zerar o tempo da sessão?")) return;
@@ -1027,11 +1405,11 @@ document.getElementById("resetDayBtn").addEventListener("click", resetDay);
 
 if (!localStorage.getItem(STORAGE_KEY)) {
   state.activeDay = getTodayDefaultDayId();
-  saveState();
 }
+migrateHistory();
+saveState();
 
 applyTheme();
 render();
-renderRestBar();
 tick();
 startTicker();

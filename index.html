@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>Treino &amp; Reabilitação</title>
-  <meta name="theme-color" content="#0b0e0d" />
+  <meta name="theme-color" content="#0e1a0b" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -20,41 +20,49 @@
 </head>
 <body>
   <div class="app-shell">
-    <header class="topbar">
-      <div class="topbar-row">
-        <span id="dayLabel" class="kicker"></span>
-        <button id="themeToggle" class="icon-btn icon-btn-sm" type="button" aria-label="Alternar tema">
-          <span id="themeIcon" aria-hidden="true"></span>
-        </button>
+    <!-- Topo: dia, semana com anéis, tipo de treino e tempo da sessão -->
+    <header class="hero">
+      <div class="hero-top">
+        <div class="hero-heading">
+          <span id="dayKicker" class="kicker"></span>
+          <h1 id="dayTitle" class="hero-title"></h1>
+        </div>
+        <div class="hero-actions">
+          <button id="historyToggle" class="round-btn" type="button" aria-label="Histórico de cargas" aria-pressed="false">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="m7 15 4-4 3 3 5-6"/></svg>
+          </button>
+          <button id="themeToggle" class="round-btn" type="button" aria-label="Alternar tema">
+            <span id="themeIcon" aria-hidden="true"></span>
+          </button>
+        </div>
       </div>
 
-      <div class="session" role="group" aria-label="Tempo da sessão">
-        <button id="sessionStartBtn" class="session-main" type="button" aria-label="Iniciar sessão">
-          <span class="session-dot" aria-hidden="true"></span>
-          <strong id="sessionClock" class="session-clock">00:00</strong>
-          <span id="sessionStateLabel" class="session-state">Iniciar</span>
-          <span id="sessionSince" class="session-since"></span>
-        </button>
-        <button id="sessionResetBtn" class="icon-btn" type="button" aria-label="Zerar tempo da sessão" title="Zerar">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>
-        </button>
-      </div>
+      <nav id="dayTabs" class="week" aria-label="Dias da semana"></nav>
 
-      <nav id="dayTabs" class="day-tabs" aria-label="Dias da semana"></nav>
+      <div class="hero-meta">
+        <span id="dayTag" class="tag-chip"></span>
+        <div class="session" role="group" aria-label="Tempo da sessão">
+          <button id="sessionStartBtn" class="session-pill" type="button" aria-label="Iniciar sessão">
+            <span class="session-dot" aria-hidden="true"></span>
+            <strong id="sessionClock" class="session-clock">00:00</strong>
+            <span id="sessionStateLabel" class="session-state">Iniciar</span>
+            <span id="sessionSince" class="session-since"></span>
+          </button>
+          <button id="sessionResetBtn" class="round-btn round-btn-sm" type="button" aria-label="Zerar tempo da sessão" title="Zerar">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>
+          </button>
+        </div>
+      </div>
     </header>
 
-    <main class="content">
+    <!-- Treino do dia -->
+    <main id="trainView" class="content">
       <div class="progress-row">
         <span id="dayProgress" class="day-progress"></span>
         <div id="exerciseSteps" class="steps" aria-label="Exercícios do dia"></div>
       </div>
       <section id="alertBox" class="alert-card hidden" role="note"></section>
       <section id="focusView" class="focus-view"></section>
-
-      <!-- Timer de descanso -->
-      <section id="restBar" class="rest-card" aria-label="Timer de descanso"></section>
-
-      <div id="stepNav" class="step-nav"></div>
 
       <details id="notesBox" class="notes-card hidden"></details>
 
@@ -67,7 +75,16 @@
         </button>
       </div>
     </main>
+
+    <!-- Histórico de cargas -->
+    <main id="historyView" class="content hidden" aria-label="Histórico de cargas"></main>
   </div>
+
+  <!-- Painel do descanso (aparece sobre a barra inferior) -->
+  <section id="restBar" class="rest-sheet hidden" aria-label="Timer de descanso"></section>
+
+  <!-- Barra inferior: Anterior · Descanso · Próximo -->
+  <nav id="dockBar" class="dock" aria-label="Navegação do treino"></nav>
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
