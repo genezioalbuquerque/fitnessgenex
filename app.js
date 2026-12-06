@@ -120,25 +120,29 @@ const STORAGE_KEY = "meu_treino_pwa_v1";
 
 const defaultState = {
   activeDay: "seg",
-  theme: "light",
+  theme: "dark",
   completedSets: {},
   currentWeights: {},
   lastWeights: {},
   defaultRest: 60,
-  sessionSeconds: 0
+  // Tempo da sessão: segundos acumulados em trechos já pausados...
+  sessionSeconds: 0,
+  // ...mais o trecho atual, contado a partir deste horário (ms). null = pausado.
+  sessionStartedAt: null,
+  // Horário em que a sessão começou (para exibir "Início às 18:02").
+  sessionFirstStartAt: null,
+  // Descanso: { endsAt (ms), total (s), pausedRemaining (s|null), notified }
+  rest: null,
+  // Exercício em foco em cada dia: { seg: 0, ter: 2, ... }
+  focusIndex: {}
 };
 
 let state = loadState();
-let sessionInterval = null;
-let sessionRunning = false;
-
-let restRemaining = 0;
-let restTotal = 0;
-let restRunning = false;
-let restInterval = null;
+let ticker = null;
 let restHideTimer = null;
-
 let audioCtx = null;
+let lastFocusRendered = null;
+let slideDirection = "";
 
 /* ---------- Persistência ---------- */
 
@@ -161,39 +165,67 @@ function showToast(msg) {
   const el = document.getElementById("toast");
   el.textContent = msg;
   el.classList.add("hidden");
-  // força o reinício da animação de entrada
   void el.offsetWidth;
   el.classList.remove("hidden");
   clearTimeout(el._timer);
-  el._timer = setTimeout(() => el.classList.add("hidden"), 2600);
+  el._timer = setTimeout(() => el.classList.add("hidden"), 2800);
 }
 
-function formatTime(sec) {
-  const m = Math.floor(sec / 60);
+function formatTime(totalSec) {
+  const sec = Math.max(0, Math.floor(totalSec));
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
   const s = sec % 60;
-  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  const mm = String(m).padStart(2, "0");
+  const ss = String(s).padStart(2, "0");
+  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+function formatClock(ms) {
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
 function formatKg(value) {
   return String(value).replace(".", ",");
 }
 
+function weightInputWidth(value) {
+  const len = String(value ?? "").length || 1;
+  return `${Math.max(1, len) + 0.6}ch`;
+}
+
 function hasValue(value) {
-  return value !== undefined && value !== null && value !== "";
+  return value !== undefined && value !== null && String(value).trim() !== "";
+}
+
+function toNumber(value) {
+  const n = parseFloat(String(value).replace(",", "."));
+  return Number.isNaN(n) ? null : n;
 }
 
 function getActiveDay() {
   return WORKOUT_PLAN.find((d) => d.id === state.activeDay) || WORKOUT_PLAN[0];
 }
 
+const ICONS = {
+  moon: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>',
+  sun: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>',
+  minus: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14"/></svg>',
+  plus: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
+  check: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg>',
+  checkSm: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg>',
+  timer: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2M10 2h4"/></svg>',
+  warn: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9v4M12 17h.01M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>'
+};
+
 /* ---------- Tema ---------- */
 
 function applyTheme() {
   const isDark = state.theme === "dark";
   document.documentElement.classList.toggle("dark", isDark);
-  document.getElementById("themeIcon").textContent = isDark ? "☀️" : "🌙";
-  const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute("content", isDark ? "#0c3532" : "#0f766e");
+  document.getElementById("themeIcon").innerHTML = isDark ? ICONS.sun : ICONS.moon;
+  document.getElementById("themeToggle").setAttribute("aria-label", isDark ? "Usar tema claro" : "Usar tema escuro");
 }
 
 function toggleTheme() {
@@ -202,46 +234,68 @@ function toggleTheme() {
   applyTheme();
 }
 
-/* ---------- Cronômetro da sessão ---------- */
+/* ---------- Cronômetro da sessão (baseado em horário real) ---------- */
+
+function isSessionRunning() {
+  return typeof state.sessionStartedAt === "number";
+}
+
+function getSessionElapsed() {
+  let total = Number(state.sessionSeconds) || 0;
+  if (isSessionRunning()) {
+    total += Math.max(0, (Date.now() - state.sessionStartedAt) / 1000);
+  }
+  return Math.floor(total);
+}
 
 function updateSessionUI() {
-  document.getElementById("sessionClock").textContent = formatTime(state.sessionSeconds);
-  document.getElementById("sessionStartBtn").textContent = sessionRunning ? "Pausar" : "Iniciar";
-}
+  const running = isSessionRunning();
+  const btn = document.getElementById("sessionStartBtn");
+  document.getElementById("sessionClock").textContent = formatTime(getSessionElapsed());
+  document.getElementById("sessionStateLabel").textContent = running ? "Pausar" : "Iniciar";
+  btn.classList.toggle("running", running);
+  btn.setAttribute("aria-label", running ? "Pausar sessão" : "Iniciar sessão");
 
-function startSessionTimer() {
-  if (sessionRunning) return;
-  sessionRunning = true;
-  updateSessionUI();
-  sessionInterval = setInterval(() => {
-    state.sessionSeconds += 1;
-    saveState();
-    updateSessionUI();
-  }, 1000);
-}
-
-function toggleSessionTimer() {
-  if (sessionRunning) {
-    sessionRunning = false;
-    clearInterval(sessionInterval);
-    updateSessionUI();
+  const since = document.getElementById("sessionSince");
+  if (state.sessionFirstStartAt) {
+    since.textContent = `Início ${formatClock(state.sessionFirstStartAt)}`;
   } else {
-    startSessionTimer();
+    since.textContent = "";
   }
 }
 
+function startSessionTimer() {
+  if (isSessionRunning()) return;
+  const now = Date.now();
+  state.sessionStartedAt = now;
+  if (!state.sessionFirstStartAt) state.sessionFirstStartAt = now;
+  saveState();
+  updateSessionUI();
+}
+
+function pauseSessionTimer() {
+  if (!isSessionRunning()) return;
+  state.sessionSeconds = getSessionElapsed();
+  state.sessionStartedAt = null;
+  saveState();
+  updateSessionUI();
+}
+
+function toggleSessionTimer() {
+  if (isSessionRunning()) pauseSessionTimer();
+  else startSessionTimer();
+}
+
 function resetSessionTimer() {
-  sessionRunning = false;
-  clearInterval(sessionInterval);
   state.sessionSeconds = 0;
+  state.sessionStartedAt = null;
+  state.sessionFirstStartAt = null;
   saveState();
   updateSessionUI();
 }
 
 /* ---------- Som ---------- */
 
-// O iOS só libera áudio depois de um toque do usuário: o contexto é
-// criado/desbloqueado no primeiro toque e reaproveitado no bipe.
 function unlockAudio() {
   try {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -255,82 +309,202 @@ function playBeep() {
   try {
     unlockAudio();
     const ctx = audioCtx;
-    if (!ctx) return;
-    [0, 0.22].forEach((delay) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = "sine";
-      osc.frequency.value = 880;
-      gain.gain.value = 0.14;
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(ctx.currentTime + delay);
-      osc.stop(ctx.currentTime + delay + 0.14);
-    });
+    if (ctx) {
+      [0, 0.22].forEach((delay) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.value = 880;
+        gain.gain.value = 0.14;
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(ctx.currentTime + delay);
+        osc.stop(ctx.currentTime + delay + 0.14);
+      });
+    }
   } catch {}
   if (navigator.vibrate) {
     try { navigator.vibrate([120, 80, 120]); } catch {}
   }
 }
 
-/* ---------- Timer de descanso ---------- */
+/* ---------- Timer de descanso (baseado em horário real) ---------- */
 
-function showRestBar() {
-  clearTimeout(restHideTimer);
-  document.getElementById("restBar").classList.remove("hidden");
-  document.body.classList.add("rest-open");
+function getRestRemaining() {
+  const r = state.rest;
+  if (!r) return 0;
+  if (r.pausedRemaining !== null && r.pausedRemaining !== undefined) return r.pausedRemaining;
+  return Math.max(0, Math.ceil((r.endsAt - Date.now()) / 1000));
 }
 
-function hideRestBar() {
-  clearTimeout(restHideTimer);
-  document.getElementById("restBar").classList.add("hidden");
-  document.body.classList.remove("rest-open");
+function isRestPaused() {
+  return !!state.rest && state.rest.pausedRemaining !== null && state.rest.pausedRemaining !== undefined;
+}
+
+function isRestRunning() {
+  return !!state.rest && !isRestPaused() && getRestRemaining() > 0;
 }
 
 function startRestTimer(seconds = state.defaultRest) {
-  restRemaining = Math.max(5, seconds);
-  restTotal = restRemaining;
-  restRunning = true;
-  showRestBar();
+  const sec = Math.max(5, Number(seconds) || 60);
+  clearTimeout(restHideTimer);
+  state.rest = { endsAt: Date.now() + sec * 1000, total: sec, pausedRemaining: null, notified: false };
+  saveState();
   renderRestBar();
+}
 
-  clearInterval(restInterval);
-  restInterval = setInterval(() => {
-    if (!restRunning) return;
-    restRemaining -= 1;
-    if (restRemaining <= 0) {
-      clearInterval(restInterval);
-      restRunning = false;
-      restRemaining = 0;
-      renderRestBar();
-      playBeep();
-      showToast("Descanso concluído! Hora da próxima série.");
-      restHideTimer = setTimeout(() => {
-        if (!restRunning && restRemaining === 0) hideRestBar();
-      }, 2500);
-      return;
-    }
-    renderRestBar();
-  }, 1000);
+function toggleRestTimer() {
+  if (!state.rest || getRestRemaining() <= 0) {
+    startRestTimer(state.defaultRest);
+    return;
+  }
+  if (isRestPaused()) {
+    state.rest.endsAt = Date.now() + state.rest.pausedRemaining * 1000;
+    state.rest.pausedRemaining = null;
+  } else {
+    state.rest.pausedRemaining = getRestRemaining();
+  }
+  saveState();
+  renderRestBar();
+}
+
+function adjustRestTimer(delta) {
+  if (!state.rest) return;
+  const next = Math.max(5, getRestRemaining() + delta);
+  if (isRestPaused()) {
+    state.rest.pausedRemaining = next;
+  } else {
+    state.rest.endsAt = Date.now() + next * 1000;
+  }
+  if (next > state.rest.total) state.rest.total = next;
+  state.rest.notified = false;
+  clearTimeout(restHideTimer);
+  saveState();
+  renderRestBar();
+}
+
+function stopRestTimer() {
+  clearTimeout(restHideTimer);
+  state.rest = null;
+  saveState();
+  renderRestBar();
+}
+
+function checkRestFinished() {
+  const r = state.rest;
+  if (!r || isRestPaused() || r.notified) return;
+  if (getRestRemaining() > 0) return;
+
+  r.notified = true;
+  saveState();
+  const lateSec = Math.floor((Date.now() - r.endsAt) / 1000);
+  playBeep();
+  showToast(
+    lateSec > 20
+      ? `Descanso acabou há ${formatTime(lateSec)} · próxima série!`
+      : "Descanso concluído! Hora da próxima série."
+  );
+  clearTimeout(restHideTimer);
+  restHideTimer = setTimeout(() => {
+    if (state.rest && state.rest.notified && getRestRemaining() <= 0) stopRestTimer();
+  }, 4000);
 }
 
 function renderRestBar() {
-  const bar = document.getElementById("restBar");
-  document.getElementById("restDisplay").textContent = formatTime(restRemaining);
-  document.getElementById("restToggleBtn").textContent = restRunning ? "Pausar" : "Retomar";
+  const el = document.getElementById("restBar");
+  const r = state.rest;
+  const presets = [45, 60, 90, 120]
+    .map((sec) => {
+      const label = sec === 120 ? "2m" : `${sec}s`;
+      const active = Number(state.defaultRest) === sec;
+      return `<button type="button" class="preset-btn ${active ? "active" : ""}" data-preset="${sec}" aria-pressed="${active}">${label}</button>`;
+    })
+    .join("");
 
-  const pct = restTotal > 0 ? Math.max(0, Math.min(100, (restRemaining / restTotal) * 100)) : 0;
-  document.getElementById("restProgress").style.width = `${pct}%`;
+  el.classList.remove("paused", "finished", "idle", "hidden");
 
-  bar.classList.toggle("finished", restRemaining === 0);
-  bar.classList.toggle("paused", !restRunning && restRemaining > 0);
+  // No dia de Pilates o cartão só aparece se houver um descanso em andamento
+  if (!r && getActiveDay().type === "pilates") {
+    el.classList.add("hidden");
+    el.innerHTML = "";
+    return;
+  }
 
-  bar.querySelectorAll("[data-preset]").forEach((btn) => {
-    btn.classList.toggle("active", Number(btn.dataset.preset) === Number(state.defaultRest));
-  });
+  if (!r) {
+    el.classList.add("idle");
+    el.innerHTML = `
+      <div class="rest-main">
+        <button type="button" class="rest-start" data-start-rest="true">
+          ${ICONS.timer}<span>Iniciar descanso · ${formatTime(state.defaultRest)}</span>
+        </button>
+      </div>
+      <div class="rest-presets" aria-label="Tempo padrão de descanso">${presets}</div>
+    `;
+    return;
+  }
+
+  const remaining = getRestRemaining();
+  const total = Math.max(1, r.total || remaining || 1);
+  const C = 2 * Math.PI * 40;
+  const offset = C * (1 - Math.min(1, remaining / total));
+  const paused = isRestPaused();
+  const finished = remaining <= 0;
+  if (paused) el.classList.add("paused");
+  if (finished) el.classList.add("finished");
+
+  el.innerHTML = `
+    <div class="rest-main">
+      <div class="rest-ring">
+        <svg width="92" height="92" viewBox="0 0 92 92" aria-hidden="true">
+          <circle class="rest-ring-track" cx="46" cy="46" r="40" fill="none" stroke-width="7"/>
+          <circle class="rest-ring-fill" cx="46" cy="46" r="40" fill="none" stroke-width="7" stroke-linecap="round"
+            stroke-dasharray="${C.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}"/>
+        </svg>
+        <div id="restDisplay" class="rest-display">${formatTime(remaining)}</div>
+      </div>
+      <div class="rest-side">
+        <span class="rest-title">${finished ? "Descanso concluído" : paused ? "Descanso pausado" : "Descanso entre séries"}</span>
+        <div class="rest-controls">
+          <button type="button" class="rest-btn" data-adjust="-15" aria-label="Menos 15 segundos">-15s</button>
+          <button type="button" class="rest-btn" data-adjust="15" aria-label="Mais 15 segundos">+15s</button>
+          <button type="button" id="restToggleBtn" class="rest-btn accent" data-rest-toggle="true">${paused ? "Retomar" : finished ? "Repetir" : "Pausar"}</button>
+          <button type="button" id="restCloseBtn" class="rest-btn ghost" data-rest-skip="true">Pular</button>
+        </div>
+      </div>
+    </div>
+    <div class="rest-presets" aria-label="Tempo padrão de descanso">${presets}</div>
+  `;
 }
 
-/* ---------- Dias ---------- */
+// Atualiza só o anel e o número (sem recriar os botões a cada segundo)
+function updateRestFrame() {
+  const r = state.rest;
+  const display = document.getElementById("restDisplay");
+  if (!r || !display) return;
+  const remaining = getRestRemaining();
+  const total = Math.max(1, r.total || 1);
+  const C = 2 * Math.PI * 40;
+  display.textContent = formatTime(remaining);
+  const fill = document.querySelector("#restBar .rest-ring-fill");
+  if (fill) fill.setAttribute("stroke-dashoffset", (C * (1 - Math.min(1, remaining / total))).toFixed(1));
+  const finished = remaining <= 0;
+  if (finished && !document.getElementById("restBar").classList.contains("finished")) renderRestBar();
+}
+
+/* ---------- Relógio único ---------- */
+
+function tick() {
+  updateSessionUI();
+  updateRestFrame();
+  checkRestFinished();
+}
+
+function startTicker() {
+  clearInterval(ticker);
+  ticker = setInterval(tick, 500);
+}
+
+/* ---------- Dias e exercícios ---------- */
 
 function getTodayDayId() {
   const map = { 1: "seg", 2: "ter", 3: "qua", 4: "qui", 5: "sex", 6: "sab" };
@@ -339,6 +513,14 @@ function getTodayDayId() {
 
 function getTodayDefaultDayId() {
   return getTodayDayId() || "seg";
+}
+
+function getExerciseDone(ex) {
+  let done = 0;
+  for (let s = 1; s <= ex.sets; s++) {
+    if (state.completedSets[`${ex.id}-s${s}`]) done += 1;
+  }
+  return done;
 }
 
 function getDayProgress(dayObj) {
@@ -351,82 +533,134 @@ function getDayProgress(dayObj) {
   let done = 0;
   dayObj.exercises.forEach((ex) => {
     total += ex.sets;
-    for (let s = 1; s <= ex.sets; s++) {
-      if (state.completedSets[`${ex.id}-s${s}`]) done += 1;
-    }
+    done += getExerciseDone(ex);
   });
   return { done, total };
 }
 
+function getFocusIndex(dayObj) {
+  if (dayObj.type === "pilates") return 0;
+  const n = dayObj.exercises.length;
+  let idx = state.focusIndex ? state.focusIndex[dayObj.id] : undefined;
+  if (typeof idx !== "number") {
+    idx = dayObj.exercises.findIndex((ex) => getExerciseDone(ex) < ex.sets);
+    if (idx < 0) idx = 0;
+  }
+  return Math.min(Math.max(0, idx), n - 1);
+}
+
+function setFocusIndex(dayObj, idx) {
+  if (dayObj.type === "pilates") return;
+  const n = dayObj.exercises.length;
+  const next = Math.min(Math.max(0, idx), n - 1);
+  const prev = getFocusIndex(dayObj);
+  if (next === prev) return;
+  slideDirection = next > prev ? "slide-next" : "slide-prev";
+  state.focusIndex = { ...(state.focusIndex || {}), [dayObj.id]: next };
+  saveState();
+  render();
+  document.getElementById("focusView").scrollIntoView({ block: "nearest" });
+}
+
 function renderTabs() {
   const todayId = getTodayDayId();
-  const container = document.getElementById("dayTabs");
-  container.innerHTML = WORKOUT_PLAN.map((d) => {
+  document.getElementById("dayTabs").innerHTML = WORKOUT_PLAN.map((d) => {
     const { done, total } = getDayProgress(d);
     const dotClass = done === 0 ? "" : done >= total ? "full" : "partial";
     const classes = ["day-tab"];
     if (d.id === state.activeDay) classes.push("active");
     if (d.id === todayId) classes.push("is-today");
     return `
-      <button
-        type="button"
-        class="${classes.join(" ")}"
-        data-day="${d.id}"
+      <button type="button" class="${classes.join(" ")}" data-day="${d.id}"
         aria-pressed="${d.id === state.activeDay}"
-        aria-label="${d.day} — ${d.title}${d.id === todayId ? " (hoje)" : ""}"
-      >
-        ${d.short}
-        <span class="tab-dot ${dotClass}" aria-hidden="true"></span>
-      </button>
-    `;
+        aria-label="${d.day} — ${d.title}${d.id === todayId ? " (hoje)" : ""}">
+        ${d.short}<span class="tab-dot ${dotClass}" aria-hidden="true"></span>
+      </button>`;
   }).join("");
 }
 
-function renderStrengthExercise(ex, index) {
+function renderHeader(dayObj) {
+  const { done, total } = getDayProgress(dayObj);
+  const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+  const shortDay = dayObj.day.split("-")[0].split(" ·")[0];
+  document.getElementById("dayLabel").textContent = `${shortDay} · ${dayObj.title}`;
+  const unit = dayObj.type === "pilates" ? "pontos" : "séries";
+  document.getElementById("dayProgress").textContent = `${done}/${total} ${unit} · ${pct}%`;
+}
+
+function renderSteps(dayObj) {
+  const el = document.getElementById("exerciseSteps");
+  if (dayObj.type === "pilates") {
+    el.innerHTML = "";
+    return;
+  }
+  const focus = getFocusIndex(dayObj);
+  el.innerHTML = dayObj.exercises
+    .map((ex, i) => {
+      const done = getExerciseDone(ex);
+      const cls = ["step"];
+      if (done >= ex.sets) cls.push("full");
+      else if (done > 0) cls.push("partial");
+      if (i === focus) cls.push("current");
+      return `<button type="button" class="${cls.join(" ")}" data-focus="${i}" aria-label="Exercício ${i + 1}: ${ex.name}" aria-current="${i === focus}"></button>`;
+    })
+    .join("");
+}
+
+function renderAlert(dayObj) {
+  const alertBox = document.getElementById("alertBox");
+  if (dayObj.alert) {
+    alertBox.classList.remove("hidden");
+    alertBox.innerHTML = `${ICONS.warn}<div><strong>${dayObj.alert.title}</strong><span>${dayObj.alert.text}</span></div>`;
+  } else {
+    alertBox.classList.add("hidden");
+    alertBox.innerHTML = "";
+  }
+}
+
+function renderFocusExercise(dayObj) {
+  const idx = getFocusIndex(dayObj);
+  const ex = dayObj.exercises[idx];
+  const n = dayObj.exercises.length;
   const lastW = state.lastWeights[ex.id];
   const currW = state.currentWeights[ex.id] ?? "";
   const hasLast = hasValue(lastW);
-  let doneSets = 0;
-  let setBtns = "";
+  const doneCount = getExerciseDone(ex);
+  const allDone = doneCount === ex.sets;
+  const badgeText = ex.setsLabel ? `${ex.setsLabel} · ${ex.reps}` : `${ex.sets} × ${ex.reps}`;
 
+  let nextMarked = false;
+  let setBtns = "";
   for (let s = 1; s <= ex.sets; s++) {
     const sKey = `${ex.id}-s${s}`;
     const isDone = !!state.completedSets[sKey];
-    if (isDone) doneSets += 1;
+    let cls = "set-btn";
+    if (isDone) cls += " done";
+    else if (!nextMarked) {
+      cls += " next";
+      nextMarked = true;
+    }
     setBtns += `
-      <button
-        type="button"
-        class="set-btn ${isDone ? "done" : ""}"
-        data-set-key="${sKey}"
-        aria-pressed="${isDone}"
-      >${isDone ? `✓ Série ${s}` : `Série ${s}`}</button>
-    `;
+      <button type="button" class="${cls}" data-set-key="${sKey}" aria-pressed="${isDone}" aria-label="Série ${s}${isDone ? " concluída" : ""}">
+        ${isDone ? ICONS.check : `<span class="set-num">${s}</span>`}
+        <span class="set-label">Série ${s}</span>
+      </button>`;
   }
 
-  const allDone = doneSets === ex.sets;
-  const badgeText = ex.setsLabel ? `${ex.setsLabel} · ${ex.reps}` : `${ex.sets}x ${ex.reps}`;
+  const longName = ex.name.length > 26;
 
   return `
-    <article class="exercise-card ${allDone ? "completed" : ""}">
-      <div class="ex-header">
-        <span class="ex-index" aria-hidden="true">${allDone ? "✓" : index + 1}</span>
-        <div class="ex-heading">
-          <h3 class="ex-title">${ex.name}</h3>
-        </div>
-        <span class="ex-badge">${badgeText}</span>
-      </div>
+    <div class="${slideDirection}">
+      <div class="ex-meta">Exercício ${idx + 1} de ${n} · ${badgeText}</div>
+      <h1 class="ex-name ${longName ? "long" : ""}">${ex.name}${allDone ? `<span class="ex-done-tag">${ICONS.checkSm}Feito</span>` : ""}</h1>
+    </div>
 
-      <div class="weight-panel">
-        <div class="weight-col">
-          <span class="weight-label">Último peso</span>
-          <span class="last-weight-value ${hasLast ? "" : "empty"}">
-            ${hasLast ? `${formatKg(lastW)} <small>kg</small>` : "—"}
-          </span>
-        </div>
-
-        <div class="weight-col">
-          <label class="weight-label" for="w-${ex.id}">Carga de hoje</label>
-          <div class="weight-input-wrap">
+    <div class="weight-card">
+      <div class="weight-main">
+        <button type="button" class="step-btn" data-weight-step="-2.5" data-ex="${ex.id}" aria-label="Diminuir 2,5 kg">${ICONS.minus}</button>
+        <label class="weight-field" for="w-${ex.id}">
+          <span class="weight-caption">Carga de hoje</span>
+          <span class="weight-input-row">
             <input
               id="w-${ex.id}"
               type="number"
@@ -436,35 +670,30 @@ function renderStrengthExercise(ex, index) {
               placeholder="0"
               class="weight-input"
               value="${currW}"
+              style="width: ${weightInputWidth(currW)}"
               data-weight-input="${ex.id}"
               aria-label="Carga atual em kg para ${ex.name}"
             />
             <span class="weight-unit">kg</span>
-          </div>
-        </div>
-
-        <div class="weight-actions">
+          </span>
+        </label>
+        <button type="button" class="step-btn accent" data-weight-step="2.5" data-ex="${ex.id}" aria-label="Aumentar 2,5 kg">${ICONS.plus}</button>
+      </div>
+      <div class="weight-foot">
+        <span class="last-weight">Último peso: <strong>${hasLast ? `${formatKg(lastW)} kg` : "—"}</strong></span>
+        <div class="chips">
           ${
             hasLast
-              ? `<button type="button" class="mini-pill" data-copy-weight="${ex.id}">Repetir</button>
-                 <button type="button" class="mini-pill accent" data-add-weight="${ex.id}">+2,5 kg</button>`
+              ? `<button type="button" class="chip" data-copy-weight="${ex.id}">Repetir</button>
+                 <button type="button" class="chip accent" data-add-weight="${ex.id}">+2,5 kg</button>`
               : ""
           }
-          <button type="button" class="mini-pill ${hasLast ? "subtle" : ""}" data-edit-last="${ex.id}">Editar hist.</button>
+          <button type="button" class="chip ${hasLast ? "subtle" : ""}" data-edit-last="${ex.id}">Editar hist.</button>
         </div>
       </div>
+    </div>
 
-      <div class="sets-row">
-        <div class="sets-buttons" style="--sets: ${ex.sets}">${setBtns}</div>
-        <button
-          type="button"
-          class="timer-trigger"
-          data-start-rest="true"
-          aria-label="Iniciar descanso"
-          title="Descanso"
-        >⏱</button>
-      </div>
-    </article>
+    <div class="sets" style="--sets: ${ex.sets}">${setBtns}</div>
   `;
 }
 
@@ -474,79 +703,125 @@ function renderPilates(dayObj) {
       const key = `qui-p-${idx}`;
       const checked = !!state.completedSets[key];
       return `
-        <button
-          type="button"
-          class="pilates-item ${checked ? "done" : ""}"
-          data-pilates-key="${key}"
-          aria-pressed="${checked}"
-        >
-          <span class="pilates-check" aria-hidden="true">✓</span>
+        <button type="button" class="pilates-item ${checked ? "done" : ""}" data-pilates-key="${key}" aria-pressed="${checked}">
+          <span class="pilates-check" aria-hidden="true">${ICONS.checkSm}</span>
           <span class="pilates-text">${topic}</span>
           <span class="pilates-status">${checked ? "Trabalhado" : "Marcar"}</span>
-        </button>
-      `;
+        </button>`;
     })
     .join("");
 
   return `
-    <div class="pilates-card">
-      <div class="pilates-head">Pontos trabalhados pela instrutora</div>
-      ${items}
+    <div>
+      <div class="ex-meta">${dayObj.day} · ${dayObj.subtitle}</div>
+      <h1 class="ex-name">${dayObj.title}</h1>
     </div>
+    <div class="pilates-card">${items}</div>
   `;
 }
 
-function renderDay() {
-  const dayObj = getActiveDay();
-  const { done, total } = getDayProgress(dayObj);
-  const pct = total > 0 ? Math.round((done / total) * 100) : 0;
-
-  document.getElementById("dayHeaderCard").innerHTML = `
-    <div class="summary-top">
-      <div>
-        <span class="summary-day">${dayObj.day}</span>
-        <h2>${dayObj.title}</h2>
-        <p class="summary-sub">${dayObj.subtitle}</p>
-      </div>
-      <span class="progress-pill">${done}/${total} · ${pct}%</span>
-    </div>
-    <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}">
-      <div class="progress-fill" style="width: ${pct}%"></div>
-    </div>
-  `;
-
-  const alertBox = document.getElementById("alertBox");
-  if (dayObj.alert) {
-    alertBox.classList.remove("hidden");
-    alertBox.innerHTML = `<strong>⚠️ ${dayObj.alert.title}</strong><span>${dayObj.alert.text}</span>`;
-  } else {
-    alertBox.classList.add("hidden");
-    alertBox.innerHTML = "";
-  }
-
-  const listEl = document.getElementById("exerciseList");
+function renderStepNav(dayObj) {
+  const el = document.getElementById("stepNav");
   if (dayObj.type === "pilates") {
-    listEl.innerHTML = renderPilates(dayObj);
-  } else {
-    listEl.innerHTML = dayObj.exercises.map((ex, i) => renderStrengthExercise(ex, i)).join("");
+    el.innerHTML = "";
+    return;
   }
+  const idx = getFocusIndex(dayObj);
+  const n = dayObj.exercises.length;
+  const isLast = idx === n - 1;
+  const nextEx = dayObj.exercises[idx + 1];
+  el.innerHTML = `
+    <button type="button" class="nav-btn" data-focus-prev="true" ${idx === 0 ? "disabled" : ""}>Anterior</button>
+    ${
+      isLast
+        ? `<button type="button" class="nav-btn finish" data-finish="true">Concluir treino</button>`
+        : `<button type="button" class="nav-btn primary" data-focus-next="true">Próximo: ${nextEx.name}</button>`
+    }
+  `;
+}
 
+function renderNotes(dayObj) {
   const notesBox = document.getElementById("notesBox");
   if (dayObj.notes && dayObj.notes.length) {
+    const wasOpen = notesBox.open;
     notesBox.classList.remove("hidden");
     notesBox.innerHTML = `
-      <h3>Orientações da ficha</h3>
+      <summary>Orientações da ficha</summary>
       <ul>${dayObj.notes.map((n) => `<li>${n}</li>`).join("")}</ul>
     `;
+    notesBox.open = wasOpen && lastFocusRendered === dayObj.id;
   } else {
     notesBox.classList.add("hidden");
     notesBox.innerHTML = "";
   }
 }
 
+function renderDay() {
+  const dayObj = getActiveDay();
+  renderHeader(dayObj);
+  renderSteps(dayObj);
+  renderAlert(dayObj);
+  document.getElementById("focusView").innerHTML =
+    dayObj.type === "pilates" ? renderPilates(dayObj) : renderFocusExercise(dayObj);
+  renderStepNav(dayObj);
+  renderNotes(dayObj);
+  lastFocusRendered = dayObj.id;
+  slideDirection = "";
+}
+
 function render() {
   renderTabs();
   renderDay();
+  renderRestBar();
+}
+
+/* ---------- Ações do dia ---------- */
+
+function finishDay() {
+  const dayObj = WORKOUT_PLAN.find((d) => d.id === state.activeDay);
+  if (!dayObj) return;
+
+  if (dayObj.type === "pilates") {
+    dayObj.pilatesTopics.forEach((_, idx) => {
+      delete state.completedSets[`qui-p-${idx}`];
+    });
+  } else {
+    dayObj.exercises.forEach((ex) => {
+      const val = state.currentWeights[ex.id];
+      if (val !== undefined && String(val).trim() !== "") {
+        state.lastWeights[ex.id] = Number(String(val).replace(",", "."));
+      }
+      for (let s = 1; s <= ex.sets; s++) {
+        delete state.completedSets[`${ex.id}-s${s}`];
+      }
+    });
+    if (state.focusIndex) delete state.focusIndex[dayObj.id];
+  }
+
+  resetSessionTimer();
+  stopRestTimer();
+  saveState();
+  render();
+  window.scrollTo({ top: 0, behavior: "smooth" });
+  showToast("Treino salvo! Cargas atualizadas para a próxima sessão.");
+}
+
+function resetDay() {
+  const dayObj = WORKOUT_PLAN.find((d) => d.id === state.activeDay);
+  if (!dayObj) return;
+  if (dayObj.type === "pilates") {
+    dayObj.pilatesTopics.forEach((_, idx) => delete state.completedSets[`qui-p-${idx}`]);
+  } else {
+    dayObj.exercises.forEach((ex) => {
+      for (let s = 1; s <= ex.sets; s++) {
+        delete state.completedSets[`${ex.id}-s${s}`];
+      }
+    });
+    if (state.focusIndex) delete state.focusIndex[dayObj.id];
+  }
+  saveState();
+  render();
+  showToast("Séries do dia limpas.");
 }
 
 /* ---------- Eventos ---------- */
@@ -564,6 +839,29 @@ document.addEventListener("click", (e) => {
     return;
   }
 
+  const focusBtn = e.target.closest("[data-focus]");
+  if (focusBtn) {
+    setFocusIndex(getActiveDay(), Number(focusBtn.dataset.focus));
+    return;
+  }
+
+  if (e.target.closest("[data-focus-prev]")) {
+    const d = getActiveDay();
+    setFocusIndex(d, getFocusIndex(d) - 1);
+    return;
+  }
+
+  if (e.target.closest("[data-focus-next]")) {
+    const d = getActiveDay();
+    setFocusIndex(d, getFocusIndex(d) + 1);
+    return;
+  }
+
+  if (e.target.closest("[data-finish]")) {
+    finishDay();
+    return;
+  }
+
   const setBtn = e.target.closest("[data-set-key]");
   if (setBtn) {
     const key = setBtn.dataset.setKey;
@@ -572,7 +870,7 @@ document.addEventListener("click", (e) => {
     saveState();
     render();
     if (nextVal) {
-      if (!sessionRunning) startSessionTimer();
+      if (!isSessionRunning()) startSessionTimer();
       startRestTimer(state.defaultRest);
     }
     return;
@@ -584,6 +882,17 @@ document.addEventListener("click", (e) => {
     state.completedSets[key] = !state.completedSets[key];
     saveState();
     render();
+    return;
+  }
+
+  const stepBtn = e.target.closest("[data-weight-step]");
+  if (stepBtn) {
+    const id = stepBtn.dataset.ex;
+    const delta = Number(stepBtn.dataset.weightStep);
+    const base = toNumber(state.currentWeights[id]) ?? toNumber(state.lastWeights[id]) ?? 0;
+    state.currentWeights[id] = Math.max(0, +(base + delta).toFixed(1));
+    saveState();
+    renderDay();
     return;
   }
 
@@ -631,10 +940,17 @@ document.addEventListener("click", (e) => {
 
   const adjustBtn = e.target.closest("[data-adjust]");
   if (adjustBtn) {
-    restRemaining = Math.max(5, restRemaining + Number(adjustBtn.dataset.adjust));
-    if (restRemaining > restTotal) restTotal = restRemaining;
-    clearTimeout(restHideTimer);
-    renderRestBar();
+    adjustRestTimer(Number(adjustBtn.dataset.adjust));
+    return;
+  }
+
+  if (e.target.closest("[data-rest-toggle]")) {
+    toggleRestTimer();
+    return;
+  }
+
+  if (e.target.closest("[data-rest-skip]")) {
+    stopRestTimer();
     return;
   }
 
@@ -652,79 +968,60 @@ document.addEventListener("input", (e) => {
   if (!inp) return;
   const id = inp.dataset.weightInput;
   state.currentWeights[id] = inp.value;
+  inp.style.width = weightInputWidth(inp.value);
   saveState();
 });
 
-// "Ir" no teclado numérico fecha o teclado
 document.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && e.target.matches("[data-weight-input]")) {
     e.target.blur();
   }
 });
 
+// Deslizar para o lado troca de exercício
+(function enableSwipe() {
+  const area = document.getElementById("focusView");
+  let startX = 0;
+  let startY = 0;
+  let tracking = false;
+  area.addEventListener("touchstart", (e) => {
+    if (e.target.closest("input")) return;
+    const t = e.touches[0];
+    startX = t.clientX;
+    startY = t.clientY;
+    tracking = true;
+  }, { passive: true });
+  area.addEventListener("touchend", (e) => {
+    if (!tracking) return;
+    tracking = false;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - startX;
+    const dy = t.clientY - startY;
+    if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+    const d = getActiveDay();
+    if (d.type === "pilates") return;
+    setFocusIndex(d, getFocusIndex(d) + (dx < 0 ? 1 : -1));
+  }, { passive: true });
+})();
+
+// Ao voltar para o app (desbloquear a tela, trocar de app), recalcula na hora
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") {
+    tick();
+    renderRestBar();
+  }
+});
+window.addEventListener("pageshow", tick);
+window.addEventListener("focus", tick);
+
 document.getElementById("themeToggle").addEventListener("click", toggleTheme);
 document.getElementById("sessionStartBtn").addEventListener("click", toggleSessionTimer);
-document.getElementById("sessionResetBtn").addEventListener("click", resetSessionTimer);
-
-document.getElementById("restToggleBtn").addEventListener("click", () => {
-  if (restRemaining <= 0) {
-    // timer já zerado: "Retomar" reinicia com o tempo padrão
-    startRestTimer(state.defaultRest);
-    return;
-  }
-  restRunning = !restRunning;
-  renderRestBar();
-});
-
-document.getElementById("restCloseBtn").addEventListener("click", () => {
-  restRunning = false;
-  clearInterval(restInterval);
-  hideRestBar();
-});
-
-document.getElementById("finishDayBtn").addEventListener("click", () => {
-  const dayObj = WORKOUT_PLAN.find((d) => d.id === state.activeDay);
-  if (!dayObj) return;
-
-  if (dayObj.type === "pilates") {
-    dayObj.pilatesTopics.forEach((_, idx) => {
-      delete state.completedSets[`qui-p-${idx}`];
-    });
-  } else {
-    dayObj.exercises.forEach((ex) => {
-      const val = state.currentWeights[ex.id];
-      if (val !== undefined && String(val).trim() !== "") {
-        state.lastWeights[ex.id] = Number(String(val).replace(",", "."));
-      }
-      for (let s = 1; s <= ex.sets; s++) {
-        delete state.completedSets[`${ex.id}-s${s}`];
-      }
-    });
-  }
-
+document.getElementById("sessionResetBtn").addEventListener("click", () => {
+  if (getSessionElapsed() > 0 && !confirm("Zerar o tempo da sessão?")) return;
   resetSessionTimer();
-  saveState();
-  render();
-  window.scrollTo({ top: 0, behavior: "smooth" });
-  showToast("Treino salvo! Cargas atualizadas para a próxima sessão.");
 });
-
-document.getElementById("resetDayBtn").addEventListener("click", () => {
-  const dayObj = WORKOUT_PLAN.find((d) => d.id === state.activeDay);
-  if (!dayObj) return;
-  if (dayObj.type === "pilates") {
-    dayObj.pilatesTopics.forEach((_, idx) => delete state.completedSets[`qui-p-${idx}`]);
-  } else {
-    dayObj.exercises.forEach((ex) => {
-      for (let s = 1; s <= ex.sets; s++) {
-        delete state.completedSets[`${ex.id}-s${s}`];
-      }
-    });
-  }
-  saveState();
-  render();
-  showToast("Séries do dia limpas.");
-});
+document.getElementById("finishDayBtn").addEventListener("click", finishDay);
+document.getElementById("resetDayBtn").addEventListener("click", resetDay);
 
 /* ---------- Inicialização ---------- */
 
@@ -734,5 +1031,7 @@ if (!localStorage.getItem(STORAGE_KEY)) {
 }
 
 applyTheme();
-updateSessionUI();
 render();
+renderRestBar();
+tick();
+startTicker();
