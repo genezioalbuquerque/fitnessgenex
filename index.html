@@ -6,8 +6,10 @@
   <title>Treino &amp; Reabilitação</title>
   <meta name="theme-color" content="#0f766e" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Meu Treino" />
+  <meta name="format-detection" content="telephone=no" />
   <link rel="manifest" href="./manifest.json" />
   <link rel="apple-touch-icon" href="./icon.svg" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
@@ -17,23 +19,21 @@
   <div class="app-shell">
     <header class="topbar">
       <div class="topbar-row">
-        <div>
+        <div class="brand">
           <span class="eyebrow">Ficha Personalizada</span>
           <h1>Meu Treino</h1>
         </div>
-        <button id="themeToggle" class="icon-btn" type="button" aria-label="Alternar tema">
-          <span id="themeIcon">🌙</span>
-        </button>
-      </div>
 
-      <div class="session-bar">
-        <div class="session-info">
-          <span class="session-label">Tempo da sessão</span>
-          <strong id="sessionClock" class="session-clock">00:00</strong>
-        </div>
-        <div class="session-actions">
-          <button id="sessionStartBtn" class="btn btn-primary btn-sm" type="button">Iniciar</button>
-          <button id="sessionResetBtn" class="btn btn-ghost btn-sm" type="button">Zerar</button>
+        <div class="topbar-actions">
+          <div class="session-pill" role="group" aria-label="Tempo da sessão">
+            <span class="session-label">Sessão</span>
+            <strong id="sessionClock" class="session-clock">00:00</strong>
+            <button id="sessionStartBtn" class="session-btn session-btn-main" type="button">Iniciar</button>
+            <button id="sessionResetBtn" class="session-btn" type="button" aria-label="Zerar tempo da sessão" title="Zerar">↺</button>
+          </div>
+          <button id="themeToggle" class="icon-btn" type="button" aria-label="Alternar tema">
+            <span id="themeIcon">🌙</span>
+          </button>
         </div>
       </div>
 
@@ -42,7 +42,7 @@
 
     <main class="content">
       <section id="dayHeaderCard" class="summary-card"></section>
-      <section id="alertBox" class="alert-card hidden"></section>
+      <section id="alertBox" class="alert-card hidden" role="note"></section>
       <section id="exerciseList" class="exercise-list"></section>
       <section id="notesBox" class="notes-card hidden"></section>
 
@@ -59,19 +59,20 @@
 
   <!-- Barra flutuante do timer de descanso -->
   <div id="restBar" class="rest-bar hidden" role="region" aria-label="Timer de descanso">
+    <div class="rest-progress"><div id="restProgress" class="rest-progress-fill"></div></div>
     <div class="rest-top">
-      <div>
-        <span class="rest-label">Descanso entre séries</span>
-        <div id="restDisplay" class="rest-display">01:00</div>
+      <div class="rest-time">
+        <span class="rest-label">Descanso</span>
+        <div id="restDisplay" class="rest-display" aria-live="off">01:00</div>
       </div>
       <div class="rest-controls">
-        <button class="chip-btn" type="button" data-adjust="-15">-15s</button>
-        <button class="chip-btn" type="button" data-adjust="15">+15s</button>
+        <button class="chip-btn" type="button" data-adjust="-15" aria-label="Menos 15 segundos">-15s</button>
+        <button class="chip-btn" type="button" data-adjust="15" aria-label="Mais 15 segundos">+15s</button>
         <button id="restToggleBtn" class="chip-btn chip-accent" type="button">Pausar</button>
-        <button id="restCloseBtn" class="chip-btn" type="button">Pular</button>
+        <button id="restCloseBtn" class="chip-btn chip-ghost" type="button">Pular</button>
       </div>
     </div>
-    <div class="rest-presets">
+    <div class="rest-presets" aria-label="Tempo padrão de descanso">
       <button class="preset-btn" type="button" data-preset="45">45s</button>
       <button class="preset-btn" type="button" data-preset="60">60s</button>
       <button class="preset-btn" type="button" data-preset="90">90s</button>
