@@ -43,7 +43,7 @@ const WORKOUT_PLAN = [
   {
     id: "qui",
     short: "Qua",
-    day: "Quarta-feira · 19h",
+    day: "Quarta-feira · 18h",
     title: "Pilates",
     subtitle: "Reabilitação complementar",
     type: "pilates",
