@@ -37,28 +37,13 @@ const WORKOUT_PLAN = [
       { id: "ter-5", name: "Chest press leve, se autorizado", sets: 2, reps: "12-15", setsLabel: "1-2 séries" }
     ]
   },
-  {
-    id: "qua",
-    short: "Qua",
-    day: "Quarta-feira",
-    title: "Pernas B",
-    subtitle: "Ênfase em posteriores e glúteos",
-    type: "strength",
-    notes: [
-      "A escolha entre elevação pélvica, leg press e outros exercícios dependerá da sua tolerância e da orientação presencial."
-    ],
-    exercises: [
-      { id: "qua-1", name: "Mesa flexora", sets: 3, reps: "12-15" },
-      { id: "qua-2", name: "Cadeira abdutora", sets: 3, reps: "12-15" },
-      { id: "qua-3", name: "Elevação pélvica", sets: 3, reps: "12-15" },
-      { id: "qua-4", name: "Leg press com posicionamento confortável", sets: 3, reps: "12-15" },
-      { id: "qua-5", name: "Panturrilha sentada", sets: 3, reps: "12-15" }
-    ]
-  },
+  // Os ids ("qua" = Pernas B, "qui" = Pilates) são internos e foram mantidos
+  // para preservar as cargas e o histórico já salvos. O dia da semana de cada
+  // treino é definido pela posição nesta lista (Seg, Ter, Qua, Qui, Sex, Sáb).
   {
     id: "qui",
-    short: "Qui",
-    day: "Quinta-feira · 19h",
+    short: "Qua",
+    day: "Quarta-feira · 18h",
     title: "Pilates",
     subtitle: "Reabilitação complementar",
     type: "pilates",
@@ -73,6 +58,24 @@ const WORKOUT_PLAN = [
       "Mobilidade cervical",
       "Controle respiratório e coordenação toracoabdominal",
       "Consciência postural"
+    ]
+  },
+  {
+    id: "qua",
+    short: "Qui",
+    day: "Quinta-feira",
+    title: "Pernas B",
+    subtitle: "Ênfase em posteriores e glúteos",
+    type: "strength",
+    notes: [
+      "A escolha entre elevação pélvica, leg press e outros exercícios dependerá da sua tolerância e da orientação presencial."
+    ],
+    exercises: [
+      { id: "qua-1", name: "Mesa flexora", sets: 3, reps: "12-15" },
+      { id: "qua-2", name: "Cadeira abdutora", sets: 3, reps: "12-15" },
+      { id: "qua-3", name: "Elevação pélvica", sets: 3, reps: "12-15" },
+      { id: "qua-4", name: "Leg press com posicionamento confortável", sets: 3, reps: "12-15" },
+      { id: "qua-5", name: "Panturrilha sentada", sets: 3, reps: "12-15" }
     ]
   },
   {
@@ -574,8 +577,10 @@ function startTicker() {
 /* ---------- Semana ---------- */
 
 function getTodayDayId() {
-  const map = { 1: "seg", 2: "ter", 3: "qua", 4: "qui", 5: "sex", 6: "sab" };
-  return map[new Date().getDay()] || null;
+  // Segunda = 1º treino da lista, Terça = 2º, ... Sábado = 6º; domingo não tem treino
+  const weekday = new Date().getDay();
+  const dayObj = weekday >= 1 ? WORKOUT_PLAN[weekday - 1] : null;
+  return dayObj ? dayObj.id : null;
 }
 
 function getTodayDefaultDayId() {
